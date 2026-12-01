@@ -126,6 +126,12 @@ model BidApplication {
   @@index([submittedAt, id])
 }
 
+model AttachmentCache {
+  key String @id
+  content Json
+  createdAt DateTime @default(now())
+}
+
 model BidDraft {
   projectId       Int      @id
   version         String
@@ -135,6 +141,13 @@ model BidDraft {
   proposalPayload Json?
   lastError       String?
   autoAttempted   Boolean  @default(false)
+  reviewRequired Boolean @default(false)
+  reviewApproved Boolean @default(false)
+  reviewNotes Json?
+  analysis Json?
+  attachmentDigest String?
+  edited Boolean @default(false)
+  revision Int @default(0)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 }

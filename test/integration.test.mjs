@@ -223,6 +223,23 @@ describe(
           let raw = "";
           for await (const chunk of req) raw += chunk;
           const body = JSON.parse(raw);
+          if (
+            body.messages?.[0]?.content?.startsWith(
+              "Periksa proposal terhadap sumber",
+            )
+          )
+            return json(res, 200, {
+              choices: [
+                {
+                  finish_reason: "stop",
+                  message: {
+                    content: JSON.stringify({
+                      issues: mock.coverageIssues || [],
+                    }),
+                  },
+                },
+              ],
+            });
           assert.equal(body.model, "deepseek/deepseek-v4.1-flash-1017");
           assert.equal(body.messages.length, 2);
           assert.equal(body.messages[0].role, "system");
@@ -258,6 +275,7 @@ describe(
           return json(res, 200, {
             choices: [
               {
+                finish_reason: "stop",
                 message: {
                   content: mock.malformedAi
                     ? "invalid-json"
@@ -265,6 +283,8 @@ describe(
                         is_system_development: mock.isDevelopment ?? false,
                         reason: "Klasifikasi berdasarkan lingkup pekerjaan.",
                         bid: proposal,
+                        requirements: [],
+                        uncertainties: [],
                       }),
                 },
               },
@@ -881,6 +901,165 @@ describe(
       assert.equal(result.data.state, "CONFIRMED");
       assert.equal(mock.aiCalls, 1);
       assert.deepEqual(mock.bidPosts[0], original);
+    });
+    test("draft editor validates JSON and fields, rejects stale saves, and submits the exact saved payload", async () => {
+      mock.projects = [sampleProject()];
+      await importAndValidate();
+      await runScheduledCycle();
+      let p = (await request("/bids")).data.projects[0];
+      const original = p.draft.proposalPayload;
+      const body = {
+        version: p.version,
+        revision: p.draft.revision,
+        reviewed: true,
+        payloadJson: "{",
+      };
+      assert.equal(
+        (await request("/bids/projects/611/draft", "PUT", body)).status,
+        400,
+      );
+      for (const invalid of [
+        { ...original, proposed_amount: 123 },
+        { ...original, unknown: true },
+        { ...original, estimated_days: 0 },
+        {
+          ...original,
+          worker_analysis: { ...original.worker_analysis, estimated_days: 3 },
+        },
+      ]) {
+        assert.equal(
+          (
+            await request("/bids/projects/611/draft", "PUT", {
+              ...body,
+              payloadJson: JSON.stringify(invalid),
+            })
+          ).status,
+          400,
+        );
+      }
+      const edited = {
+        ...original,
+        proposal:
+          "Saya akan mengerjakan fitur yang telah diperiksa dan disepakati setelah membaca semua kebutuhan proyek.",
+      };
+      const saved = await request("/bids/projects/611/draft", "PUT", {
+        ...body,
+        payloadJson: JSON.stringify(edited),
+      });
+      assert.equal(saved.status, 200);
+      assert.equal(saved.data.edited, true);
+      assert.equal(saved.data.reviewApproved, true);
+      assert.equal(mock.bidPosts.length, 0);
+      assert.equal(mock.aiCalls, 1);
+      assert.equal(
+        (
+          await request("/bids/projects/611/draft", "PUT", {
+            ...body,
+            payloadJson: JSON.stringify(edited),
+          })
+        ).status,
+        409,
+      );
+      assert.equal(
+        (
+          await request("/bids/projects/611/submit", "POST", {
+            confirmed: true,
+            version: p.version,
+            revision: body.revision,
+          })
+        ).status,
+        409,
+      );
+      const sent = await request("/bids/projects/611/submit", "POST", {
+        confirmed: true,
+        version: p.version,
+        revision: saved.data.revision,
+      });
+      assert.equal(sent.data.state, "CONFIRMED");
+      assert.deepEqual(mock.bidPosts[0], edited);
+      assert.equal(mock.aiCalls, 1);
+      assert.equal(
+        (
+          await request("/bids/projects/611/draft", "PUT", {
+            ...body,
+            revision: saved.data.revision,
+            payloadJson: JSON.stringify(edited),
+          })
+        ).status,
+        409,
+      );
+    });
+    test("unsupported attachments block auto submission until explicit review and never fetch private targets", async () => {
+      mock.projects = [
+        {
+          ...sampleProject(),
+          reference_files: [
+            { name: "private.pdf", url: "http://127.0.0.1/private.pdf" },
+          ],
+        },
+      ];
+      mock.isDevelopment = true;
+      await importAndValidate();
+      await enableAutoBid();
+      await runScheduledCycle();
+      const p = (await request("/bids")).data.projects[0];
+      assert.equal(p.draft.reviewRequired, true);
+      assert.equal(p.draft.reviewApproved, false);
+      assert.equal(mock.bidPosts.length, 0);
+      assert.ok(p.draft.reviewNotes.length > 0);
+      assert.equal(
+        (
+          await request("/bids/projects/611/submit", "POST", {
+            version: p.version,
+            confirmed: true,
+            revision: p.draft.revision,
+          })
+        ).status,
+        409,
+      );
+      const saved = await request("/bids/projects/611/draft", "PUT", {
+        version: p.version,
+        revision: p.draft.revision,
+        reviewed: true,
+        payloadJson: JSON.stringify(p.draft.proposalPayload),
+      });
+      assert.equal(saved.status, 200);
+      await runScheduledCycle();
+      assert.equal(mock.bidPosts.length, 0);
+      const sent = await request("/bids/projects/611/submit", "POST", {
+        version: p.version,
+        confirmed: true,
+        revision: saved.data.revision,
+      });
+      assert.equal(sent.data.state, "CONFIRMED");
+      assert.equal(mock.bidPosts.length, 1);
+    });
+    test("attachment changes invalidate the project version and editor authorization is enforced", async () => {
+      mock.projects = [sampleProject()];
+      await importAndValidate();
+      await runScheduledCycle();
+      const p = (await request("/bids")).data.projects[0];
+      const body = {
+        version: p.version,
+        revision: p.draft.revision,
+        reviewed: true,
+        payloadJson: JSON.stringify(p.draft.proposalPayload),
+      };
+      assert.equal(
+        (await request("/bids/projects/611/draft", "PUT", body, null)).status,
+        401,
+      );
+      mock.projects[0].reference_files = [
+        {
+          name: "new.pdf",
+          url: "https://cdn.bilcode.id/project-references/new.pdf",
+        },
+      ];
+      await request("/bids/refresh", "POST");
+      assert.equal(
+        (await request("/bids/projects/611/draft", "PUT", body)).status,
+        409,
+      );
     });
     test("one classification and proposal call auto-bids development regardless of bidang and never posts twice", async () => {
       mock.projects = [

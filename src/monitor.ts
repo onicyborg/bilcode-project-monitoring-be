@@ -305,7 +305,39 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
       return { message: "Proyek dan status bid diperbarui." };
     });
   }
-  async submitBid(projectId: number, version: string) {
+  async prepareBidDraft(projectId: number) {
+    return this.bidOperation(async (signal) => {
+      const project = await this.db.bidProject.findUnique({
+        where: { projectId },
+      });
+      if (!project?.available || project.hasApplied)
+        throw new ConflictException(
+          "Proyek tidak tersedia atau sudah dilamar.",
+        );
+      const app = await this.db.bidApplication.findUnique({
+        where: { projectId },
+      });
+      if (app && app.state !== "FAILED")
+        throw new ConflictException("Pengajuan sudah berjalan atau tercatat.");
+      return this.bids.prepare(projectId, signal, true, true);
+    });
+  }
+  async saveBidDraft(
+    projectId: number,
+    version: string,
+    revision: number,
+    payloadJson: string,
+  ) {
+    if (this.busy || this.inFlight)
+      throw new ConflictException(
+        "Pengecekan sedang berjalan. Coba sebentar lagi.",
+      );
+    return this.exclusive(async () => {
+      this.assertLease();
+      return this.bids.saveDraft(projectId, version, revision, payloadJson);
+    });
+  }
+  async submitBid(projectId: number, version: string, revision?: number) {
     return this.bidOperation(async (signal) => {
       const result = await this.bids.submit(
         projectId,
@@ -315,6 +347,8 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
           await this.bids.rememberProjects(await this.fetchProjects(signal));
         },
         signal,
+        "MANUAL",
+        revision,
       );
       const config = await this.db.configuration.findUniqueOrThrow({
         where: { id: "main" },

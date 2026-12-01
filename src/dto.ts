@@ -22,6 +22,17 @@ export class LoginDto {
 export class SubmitBidDto {
   @ApiProperty() @IsBoolean() @IsIn([true]) confirmed!: boolean;
   @ApiProperty() @Matches(/^[a-f0-9]{64}$/) version!: string;
+  @ApiPropertyOptional() @IsOptional() @IsInt() @Min(0) revision?: number;
+}
+export class SaveBidDraftDto {
+  @ApiProperty() @Matches(/^[a-f0-9]{64}$/) version!: string;
+  @ApiProperty() @IsInt() @Min(0) revision!: number;
+  @ApiProperty()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(50000)
+  payloadJson!: string;
+  @ApiProperty() @IsBoolean() @IsIn([true]) reviewed!: boolean;
 }
 export class CookieDto {
   @ApiProperty({ description: "JSON export cookie, tidak dicatat pada log." })

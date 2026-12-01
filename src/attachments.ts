@@ -1,0 +1,192 @@
+import { Injectable } from "@nestjs/common";
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, extname } from "node:path";
+import { Database } from "./database";
+import { isRecord } from "./upstream";
+
+const exec = promisify(execFile);
+const hash = (s: string | Buffer) =>
+  createHash("sha256").update(s).digest("hex");
+export type AttachmentSource = {
+  id: string;
+  name: string;
+  url: string;
+  hash?: string;
+  text: string;
+  images: string[];
+  notes: string[];
+};
+export type AttachmentContext = {
+  digest: string;
+  sources: AttachmentSource[];
+  notes: string[];
+};
+export function attachmentTarget(value: string) {
+  const u = new URL(value);
+  if (
+    u.origin !== "https://cdn.bilcode.id" ||
+    u.username ||
+    u.password ||
+    u.search ||
+    u.hash ||
+    !u.pathname.startsWith("/project-references/")
+  )
+    throw Error("Attachment URL rejected");
+  if (
+    ![".pdf", ".docx", ".jpg", ".jpeg", ".png"].includes(
+      extname(u.pathname).toLowerCase(),
+    )
+  )
+    throw Error("Unsupported attachment");
+  return u;
+}
+export async function readDownload(url: URL, signal: AbortSignal) {
+  const response = await fetch(url, {
+    redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+  });
+  const max = 8 * 1024 * 1024;
+  if (
+    !response.ok ||
+    !response.body ||
+    Number(response.headers.get("content-length")) > max
+  )
+    throw Error("Download failed");
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const r = await reader.read();
+      if (r.done) break;
+      size += r.value.length;
+      if (size > max) throw Error("Download size exceeded");
+      chunks.push(r.value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks);
+}
+@Injectable()
+export class Attachments {
+  constructor(private readonly db: Database) {}
+  async collect(
+    payload: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<AttachmentContext> {
+    const refs = payload.reference_files;
+    if (refs == null || (Array.isArray(refs) && !refs.length))
+      return { digest: "", sources: [], notes: [] };
+    if (!Array.isArray(refs) || refs.length > 6)
+      return {
+        digest: hash(JSON.stringify(refs)),
+        sources: [],
+        notes: [
+          "Lampiran tidak valid atau melebihi enam file. Review manual diperlukan.",
+        ],
+      };
+    const sources: AttachmentSource[] = [];
+    const contextSignal = AbortSignal.any([signal, AbortSignal.timeout(90000)]);
+    for (let i = 0; i < refs.length; i += 2) {
+      const batch = await Promise.all(
+        refs
+          .slice(i, i + 2)
+          .map(async (ref, index): Promise<AttachmentSource> => {
+            const item: AttachmentSource = {
+              id: `file-${i + index + 1}`,
+              name:
+                isRecord(ref) && typeof ref.name === "string"
+                  ? ref.name.slice(0, 200)
+                  : "Lampiran",
+              url: "",
+              text: "",
+              images: [],
+              notes: [],
+            };
+            try {
+              if (!isRecord(ref) || typeof ref.url !== "string")
+                throw Error("Invalid reference");
+              const url = attachmentTarget(ref.url);
+              item.url = url.href;
+              const bytes = await readDownload(url, contextSignal);
+              item.hash = hash(bytes);
+              const key = hash("extract-v1:" + item.hash);
+              const cached = await this.db.attachmentCache.findUnique({
+                where: { key },
+              });
+              let parsed: { text: string; images: string[]; notes: string[] };
+              if (cached) parsed = cached.content as typeof parsed;
+              else {
+                const dir = await mkdtemp(join(tmpdir(), "bilcode-read-"));
+                try {
+                  const file = join(dir, "input" + extname(url.pathname));
+                  await writeFile(file, bytes);
+                  const { stdout } = await exec(
+                    "python3",
+                    [
+                      join(process.cwd(), "scripts/attachments/read.py"),
+                      file,
+                      extname(url.pathname).toLowerCase(),
+                    ],
+                    {
+                      timeout: 45000,
+                      maxBuffer: 6 * 1024 * 1024,
+                      signal: contextSignal,
+                    },
+                  );
+                  parsed = JSON.parse(stdout);
+                  await this.db.attachmentCache.upsert({
+                    where: { key },
+                    create: { key, content: parsed },
+                    update: {},
+                  });
+                } finally {
+                  await rm(dir, { recursive: true, force: true });
+                }
+              }
+              Object.assign(item, parsed);
+            } catch {
+              if (signal.aborted) throw Error("Cancelled");
+              item.notes.push(
+                "Lampiran gagal dibaca lengkap. Periksa file asli sebelum mengirim bid.",
+              );
+            }
+            return item;
+          }),
+      );
+      sources.push(...batch);
+    }
+    let imageCount = 0,
+      textCount = 0;
+    for (const s of sources) {
+      textCount += s.text.length;
+      if (textCount > 180000) {
+        s.text = "";
+        s.notes.push("Anggaran teks terlampaui; baca dokumen asli.");
+      }
+      const remaining = Math.max(0, 8 - imageCount);
+      if (s.images.length > remaining)
+        s.notes.push(
+          "Sebagian gambar belum dianalisis karena batas delapan gambar.",
+        );
+      s.images = s.images.slice(0, remaining);
+      imageCount += s.images.length;
+    }
+    await this.db.attachmentCache.deleteMany({
+      where: { createdAt: { lt: new Date(Date.now() - 2 * 86400000) } },
+    });
+    return {
+      digest: hash(
+        JSON.stringify(sources.map((s) => [s.id, s.url, s.hash, s.notes])),
+      ),
+      sources,
+      notes: sources.flatMap((s) => s.notes.map((n) => `${s.name}: ${n}`)),
+    };
+  }
+}
