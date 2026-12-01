@@ -36,7 +36,7 @@ import {
 } from "./dto";
 import { Monitor } from "./monitor";
 import { Bids } from "./bids";
-import { SubmitBidDto, BidsQueryDto } from "./dto";
+import { SaveBidDraftDto, SubmitBidDto, BidsQueryDto } from "./dto";
 
 @ApiTags("Bids")
 @ApiBearerAuth()
@@ -59,12 +59,28 @@ export class BidsController {
   ) {
     return this.bids.attempts(id, query.page, query.limit);
   }
+  @Post("projects/:id/prepare")
+  prepareDraft(@Param("id", ParseIntPipe) id: number) {
+    return this.monitor.prepareBidDraft(id);
+  }
+  @Put("projects/:id/draft")
+  saveDraft(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() body: SaveBidDraftDto,
+  ) {
+    return this.monitor.saveBidDraft(
+      id,
+      body.version,
+      body.revision,
+      body.payloadJson,
+    );
+  }
   @Post("projects/:id/submit")
   @Throttle({
     default: { limit: process.env.NODE_ENV === "test" ? 2000 : 5, ttl: 60000 },
   })
   submit(@Param("id", ParseIntPipe) id: number, @Body() body: SubmitBidDto) {
-    return this.monitor.submitBid(id, body.version);
+    return this.monitor.submitBid(id, body.version, body.revision);
   }
 }
 

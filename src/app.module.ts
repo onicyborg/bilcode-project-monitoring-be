@@ -7,6 +7,7 @@ import { Secrets } from "./secrets";
 import { Audit } from "./audit";
 import { Upstream } from "./upstream";
 import { Monitor } from "./monitor";
+import { Attachments } from "./attachments";
 import { Bids } from "./bids";
 import {
   AuthController,
@@ -40,6 +41,7 @@ import {
     Upstream,
     Monitor,
     Bids,
+    Attachments,
     AdminAuth,
     AdminGuard,
     { provide: APP_GUARD, useClass: OriginGuard },
