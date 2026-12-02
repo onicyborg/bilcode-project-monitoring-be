@@ -361,6 +361,43 @@ describe(
           }
           return json(res, 200, { message: "Success" });
         }
+        if (url.pathname.startsWith("/api/messages/attachments/")) {
+          if (req.headers.authorization !== `Bearer ${mock.access}`)
+            return json(res, 401, {});
+          if (url.pathname.endsWith("presign"))
+            return json(res, 200, {
+              direct: true,
+              upload_url: "https://storage.example.invalid/upload",
+              key: "chat/fixture",
+            });
+          if (url.pathname.endsWith("complete"))
+            return json(res, 200, { path: "chat/fixture" });
+          return json(res, 200, { path: "chat/multipart" });
+        }
+        if (url.pathname === "/api/messages/threads/42/media")
+          return json(res, 200, {
+            media: [
+              "https://cdn.bilcode.id/a.png",
+              { name: "Panduan.pdf", url: "https://cdn.bilcode.id/a.pdf" },
+            ],
+          });
+        if (url.pathname === "/broadcasting/auth")
+          return json(res, 200, { auth: "mock-signature" });
+        if (url.pathname === "/api/messages/threads/42/search")
+          return json(res, 200, { messages: mock.chatRows });
+        if (
+          [
+            "/api/messages/threads/42/read",
+            "/api/messages/77",
+            "/api/messages/77/pin",
+            "/api/messages/77/reactions",
+          ].includes(url.pathname)
+        ) {
+          mock.roomActions ??= [];
+          mock.roomActions.push([req.method, url.pathname]);
+          res.writeHead(204);
+          return res.end();
+        }
         if (url.pathname.startsWith("/api/messages/threads")) {
           if (req.headers.authorization !== `Bearer ${mock.access}`)
             return json(res, 401, {});
@@ -577,6 +614,119 @@ describe(
         { body: "respons hilang" },
       ]);
       assert.equal(mock.refreshCount, rotations);
+    });
+    test("room media, scoped attachment tickets, file-only sends and message actions use the mock Bilcode account", async () => {
+      await importAndValidate();
+      const route = "/chat/threads/42";
+      const meta = { filename: "gambar.png", size: 32, mime_type: "image/png" };
+      assert.equal(
+        (
+          await request(route + "/presign", "POST", {
+            ...meta,
+            size: 6 * 1048576,
+          })
+        ).status,
+        400,
+      );
+      const start = await request(route + "/presign", "POST", meta);
+      assert.equal(start.data.direct, true);
+      assert.equal(
+        (
+          await request("/chat/threads/43/complete", "POST", {
+            ticket: start.data.ticket,
+          })
+        ).status,
+        400,
+      );
+      const complete = await request(route + "/complete", "POST", {
+        ticket: start.data.ticket,
+      });
+      assert.equal(
+        (await request(route + "/messages", "POST", { files: ["invalid"] }))
+          .status,
+        400,
+      );
+      assert.equal(mock.chatPosts.length, 0);
+      const sent = await request(route + "/messages", "POST", {
+        files: [complete.data.file],
+        reply_to_id: 77,
+      });
+      assert.equal(sent.status, 201);
+      assert.deepEqual(mock.chatPosts, [
+        {
+          attachments: [{ name: "gambar.png", path: "chat/fixture" }],
+          reply_to_id: 77,
+        },
+      ]);
+      assert.equal(sent.data.files[0].kind, "image");
+      assert.deepEqual(sent.data.attachments, ["gambar.png"]);
+      const media = await request(route + "/media");
+      assert.equal(media.data[0].name, "a.png");
+      assert.equal(media.data[1].kind, "file");
+      const form = new FormData();
+      form.append(
+        "file",
+        new Blob(["fixture"], { type: "text/plain" }),
+        "sample.txt",
+      );
+      const upload = await fetch(base + route + "/upload", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + accessToken, Origin: origin },
+        body: form,
+      });
+      assert.equal(upload.status, 201);
+      assert.equal(typeof (await upload.json()).file, "string");
+      assert.equal(
+        (
+          await request("/chat/download", "POST", {
+            url: "http://127.0.0.1/private",
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (await request(route + "/socket", "POST", { socketId: "123.456" })).data
+          .auth,
+        "mock-signature",
+      );
+      for (const [path, method, body] of [
+        [route + "/read", "POST"],
+        ["/chat/messages/77", "PUT", { body: "updated" }],
+        ["/chat/messages/77/pin", "POST"],
+        ["/chat/messages/77/reactions", "POST", { emoji: "👍" }],
+        ["/chat/messages/77", "DELETE"],
+      ]) {
+        const result = await request(path, method, body);
+        assert.equal(result.data.ok, true);
+      }
+      assert.equal(mock.roomActions.length, 5);
+      const bytes = Buffer.alloc(220000, 42);
+      const staged = await request(route + "/uploads", "POST", {
+        ...meta,
+        size: bytes.length,
+      });
+      const path = route + "/uploads/" + staged.data.key;
+      assert.equal((await request(path + "/finish", "POST")).status, 400);
+      for (let offset = 0; offset < bytes.length; offset += 192 * 1024) {
+        const part = new FormData();
+        part.append(
+          "file",
+          new Blob([bytes.subarray(offset, offset + 192 * 1024)]),
+          "part",
+        );
+        const up = await fetch(base + path + "/chunks/" + offset, {
+          method: "POST",
+          headers: { Authorization: "Bearer " + accessToken, Origin: origin },
+          body: part,
+        });
+        assert.equal(up.status, 201);
+      }
+      assert.equal(
+        typeof (await request(path + "/finish", "POST")).data.file,
+        "string",
+      );
+      assert.equal((await request(path + "/finish", "POST")).status, 400);
+      assert.equal(mock.chatPosts.length, 1);
     });
     test("chat alerts page through new client messages only, retry GOWA and persist across restart", async () => {
       await importAndValidate();

@@ -1,3 +1,4 @@
+import { checkSize, uploadKind } from "./chat-upload";
 import {
   BadRequestException,
   ConflictException,
@@ -8,6 +9,7 @@ import {
 } from "@nestjs/common";
 import { Client } from "pg";
 import {
+  attachment,
   threadList,
   historyPath,
   messagePage,
@@ -19,7 +21,7 @@ import { createHash } from "node:crypto";
 import { Database } from "./database";
 import { Secrets } from "./secrets";
 import { Audit } from "./audit";
-import { SettingsDto } from "./dto";
+import { ChatTextDto, UploadMetaDto, SettingsDto } from "./dto";
 import { isRecord, Upstream, UpstreamError } from "./upstream";
 import { CheckRun, Configuration, Prisma } from "./generated/prisma/client";
 import { projectSummary } from "./notification-summary";
@@ -302,23 +304,25 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
   private chatRequest(
     path: string,
     signal: AbortSignal,
-    body?: { body: string },
+    body?: Record<string, unknown> | FormData,
+    method = body ? "POST" : "GET",
   ) {
     return this.authorized(
-      (token) => this.upstream.chat(token, path, signal, body),
+      (token) => this.upstream.chat(token, path, signal, body, method),
       signal,
     );
   }
   private async chatOperation<T>(
     path: string,
     parse: (data: Record<string, unknown>) => T,
-    body?: { body: string },
+    body?: Record<string, unknown> | FormData,
+    method = body ? "POST" : "GET",
   ) {
     const run = async (signal: AbortSignal, cachedToken?: string) => {
       try {
         const data = cachedToken
-          ? await this.upstream.chat(cachedToken, path, signal, body)
-          : await this.chatRequest(path, signal, body);
+          ? await this.upstream.chat(cachedToken, path, signal, body, method)
+          : await this.chatRequest(path, signal, body, method);
         return parse(data);
       } catch (error) {
         if (cachedToken && error instanceof UpstreamError && error.auth)
@@ -362,7 +366,7 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
     });
   }
   chatThreads() {
-    return this.chatOperation("", threadList);
+    return this.chatOperation("/messages/threads", threadList);
   }
   private async history(
     id: number,
@@ -370,22 +374,183 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
     signal: AbortSignal,
   ) {
     return messagePage(
-      await this.chatRequest(historyPath(id, page), signal),
+      await this.chatRequest(
+        "/messages/threads" + historyPath(id, page),
+        signal,
+      ),
       id,
       page,
     );
   }
   chatHistory(id: number, page?: number) {
-    return this.chatOperation(historyPath(id, page), (data) =>
-      messagePage(data, id, page),
+    return this.chatOperation(
+      "/messages/threads" + historyPath(id, page),
+      (data) => messagePage(data, id, page),
     );
   }
-  sendChat(id: number, body: string) {
-    return this.chatOperation(
-      `/${id}/messages`,
-      (data) => message(data.message, id),
-      { body: body.trim() },
+  private fileTicket(type: string, id: number, data: Record<string, unknown>) {
+    return this.secrets.encrypt(
+      JSON.stringify({ type, id, expires: Date.now() + 3600000, data }),
     );
+  }
+  private openTicket(
+    type: string,
+    id: number,
+    ticket: string,
+  ): Record<string, unknown> {
+    try {
+      const x = JSON.parse(this.secrets.decrypt(ticket));
+      if (
+        x.type === type &&
+        x.id === id &&
+        x.expires > Date.now() &&
+        isRecord(x.data)
+      )
+        return x.data;
+    } catch {}
+    throw new BadRequestException(
+      "Lampiran tidak valid atau sudah kedaluwarsa. Pilih ulang berkas.",
+    );
+  }
+  sendChat(id: number, dto: ChatTextDto) {
+    const body = dto.body?.trim();
+    const attachments = dto.files?.map((f) => this.openTicket("file", id, f));
+    if (!body && !attachments?.length)
+      throw new BadRequestException("Isi pesan atau pilih lampiran.");
+    return this.chatOperation(
+      `/messages/threads/${id}/messages`,
+      (data) => message(data.message, id),
+      {
+        ...(body ? { body } : {}),
+        ...(attachments?.length ? { attachments } : {}),
+        ...(dto.reply_to_id ? { reply_to_id: dto.reply_to_id } : {}),
+      },
+    );
+  }
+  presignChat(id: number, meta: UploadMetaDto) {
+    checkSize(meta.mime_type, meta.size);
+    const fields = { ...meta, thread_id: id };
+    return this.chatOperation(
+      "/messages/attachments/presign",
+      (data) => {
+        if (!data.direct || typeof data.upload_url !== "string" || !data.key)
+          return { direct: false };
+        const url = new URL(data.upload_url);
+        if (url.protocol !== "https:" || url.username || url.password)
+          throw new Error("URL upload invalid");
+        return {
+          direct: true,
+          url: url.href,
+          ticket: this.fileTicket("upload", id, { ...fields, key: data.key }),
+        };
+      },
+      fields,
+    );
+  }
+  completeChat(id: number, ticket: string) {
+    const fields = this.openTicket("upload", id, ticket);
+    return this.chatOperation(
+      "/messages/attachments/complete",
+      (data) => ({
+        file: this.fileTicket("file", id, {
+          name: data.name || fields.filename,
+          path: data.path || fields.key,
+        }),
+      }),
+      fields,
+    );
+  }
+  uploadChat(
+    id: number,
+    file: {
+      buffer: Buffer;
+      originalname: string;
+      mimetype: string;
+      size: number;
+    },
+  ) {
+    if (
+      !file?.size ||
+      !file.originalname ||
+      /[\x00-\x1f/\\]/.test(file.originalname)
+    )
+      throw new BadRequestException("Berkas tidak valid.");
+    return this.uploadBlob(
+      id,
+      new Blob([new Uint8Array(file.buffer)], { type: file.mimetype }),
+      file.originalname,
+    );
+  }
+  uploadBlob(id: number, blob: Blob, name: string) {
+    checkSize(blob.type, blob.size);
+    const type = uploadKind(blob.type);
+    const form = new FormData();
+    form.append("thread_id", String(id));
+    form.append("file", blob, name);
+    return this.chatOperation(
+      "/messages/attachments/" + type,
+      (data) => {
+        if (typeof data.path !== "string" || !data.path)
+          throw new Error("Missing attachment");
+        return {
+          file: this.fileTicket("file", id, {
+            path: data.path,
+            name: data.name || name,
+          }),
+        };
+      },
+      form,
+    );
+  }
+  async chatProgress(thread: number, progress: number, note?: string) {
+    const room = (await this.chatThreads()).find((t) => t.id === thread);
+    if (!room?.projectId)
+      throw new BadRequestException("Room ini tidak terhubung ke proyek.");
+    return this.chatOperation(
+      `/worker/projects/${room.projectId}/quick-progress`,
+      () => ({ ok: true }),
+      { progress, ...(note ? { note } : {}) },
+      "PATCH",
+    );
+  }
+  chatMedia(id: number) {
+    return this.chatOperation(`/messages/threads/${id}/media`, (d) =>
+      Array.isArray(d.media) ? d.media.map(attachment) : [],
+    );
+  }
+  chatSearch(id: number, q: string) {
+    return this.chatOperation(
+      `/messages/threads/${id}/search?q=${encodeURIComponent(q)}`,
+      (d) =>
+        Array.isArray(d.messages) ? d.messages.map((m) => message(m, id)) : [],
+    );
+  }
+  threadAction(id: number, action: "read" | "mute" | "archive") {
+    return this.chatOperation(
+      `/messages/threads/${id}/${action}`,
+      () => ({ ok: true }),
+      undefined,
+      "POST",
+    );
+  }
+  messageAction(
+    id: number,
+    method: string,
+    suffix: string,
+    body?: Record<string, unknown>,
+  ) {
+    return this.chatOperation(
+      `/messages/${id}${suffix}`,
+      () => ({ ok: true }),
+      body,
+      method,
+    );
+  }
+  authorizeChatSocket(id: number, socket_id: string) {
+    return this.chatOperation("/broadcasting/auth", (d) => ({ auth: d.auth }), {
+      socket_id,
+      channel_name: "private-thread." + id,
+    });
   }
   async refreshBidDashboard() {
     return this.bidOperation(async (signal) => {
@@ -975,7 +1140,7 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
       try {
         await notifyChat(
           this.db,
-          threadList(await this.chatRequest("", signal)),
+          threadList(await this.chatRequest("/messages/threads", signal)),
           (id, page) => this.history(id, page, signal),
           (text) => this.upstream.send(config, text, signal),
           signal,
