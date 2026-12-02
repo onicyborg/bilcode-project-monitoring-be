@@ -1,8 +1,8 @@
+import { downloadAttachment } from "./chat-download";
 import { ChatUploads } from "./chat-upload";
 import { Readable } from "node:stream";
 import { FileInterceptor } from "@nestjs/platform-express";
 import {
-  BadRequestException,
   StreamableFile,
   UseInterceptors,
   UploadedFile,
@@ -185,29 +185,9 @@ export class ChatController {
   }
   @Post("download")
   async download(@Body() dto: ChatDownloadDto) {
-    const u = URL.parse(dto.url);
-    if (
-      !u ||
-      u.username ||
-      u.password ||
-      !["https://cdn.bilcode.id", "https://api.bilcode.id"].includes(
-        u.origin,
-      ) ||
-      (u.hostname === "api.bilcode.id" && !u.pathname.startsWith("/storage/"))
-    )
-      throw new BadRequestException(
-        "Alamat penyimpanan lampiran tidak dikenali.",
-      );
-    const response = await fetch(u, {
-      redirect: "error",
-      signal: AbortSignal.timeout(120000),
-    });
-    if (!response.ok || !response.body)
-      throw new BadRequestException(
-        "Lampiran tidak dapat diunduh. Segarkan percakapan dan coba lagi.",
-      );
+    const stream = await downloadAttachment(dto.url);
     return new StreamableFile(
-      Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),
+      Readable.fromWeb(stream as Parameters<typeof Readable.fromWeb>[0]),
       { type: "application/octet-stream", disposition: "attachment" },
     );
   }
