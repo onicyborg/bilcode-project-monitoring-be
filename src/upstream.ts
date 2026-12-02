@@ -241,6 +241,33 @@ export class Upstream {
       );
     return { items: bids.data as unknown[], lastPage: Number(bids.last_page) };
   }
+  async chat(
+    token: string,
+    path: string,
+    signal: AbortSignal,
+    body?: { body: string },
+  ) {
+    const base = process.env.BILCODE_API_URL || "https://api.bilcode.id/api";
+    const { data } = await call(
+      base + "/messages/threads" + path,
+      {
+        method: body ? "POST" : "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/json",
+          ...(body
+            ? {
+                "Content-Type": "application/json",
+                Origin: "https://dashboard.bilcode.id",
+              }
+            : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      },
+      signal,
+    );
+    return data;
+  }
   async submitBid(
     accessToken: string,
     projectId: number,

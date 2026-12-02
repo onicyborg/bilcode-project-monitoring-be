@@ -116,3 +116,16 @@ export class LogQueryDto extends PageDto {
   @IsIn(["INFO", "SUCCESS", "WARNING", "ERROR"])
   level?: string;
 }
+
+export class ChatTextDto {
+  @ApiProperty() @IsString() @Matches(/\S/) @MaxLength(4000) body!: string;
+}
+
+export class ChatPageDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number;
+}

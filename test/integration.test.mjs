@@ -48,6 +48,9 @@ function resetMock() {
     failGowa: false,
     slow: false,
     messages: [],
+    chatRows: [],
+    chatPosts: [],
+    chatThreads: [],
     calls: 0,
     bids: [],
     bidPosts: [],
@@ -358,6 +361,37 @@ describe(
           }
           return json(res, 200, { message: "Success" });
         }
+        if (url.pathname.startsWith("/api/messages/threads")) {
+          if (req.headers.authorization !== `Bearer ${mock.access}`)
+            return json(res, 401, {});
+          if (url.pathname === "/api/messages/threads")
+            return json(res, 200, { threads: mock.chatThreads });
+          if (url.pathname !== "/api/messages/threads/42/messages")
+            return json(res, 404, {});
+          if (req.method === "POST") {
+            let raw = "";
+            for await (const chunk of req) raw += chunk;
+            mock.chatPosts.push(JSON.parse(raw));
+            if (mock.lostChat) return res.destroy();
+            return json(res, 201, {
+              message: {
+                id: 99,
+                thread_id: 42,
+                sender_id: 3,
+                ...JSON.parse(raw),
+              },
+            });
+          }
+          const last = Math.max(1, mock.chatRows.length);
+          const page = Number(url.searchParams.get("page") || last);
+          return json(res, 200, {
+            messages: {
+              current_page: page,
+
+              data: mock.chatRows.slice(last - page, last - page + 1),
+            },
+          });
+        }
         if (url.pathname === "/api/auth/refresh") {
           mock.refreshCount++;
           if (
@@ -493,6 +527,95 @@ describe(
       });
       assert.equal(settings.status, 200);
       await request("/session/cookie", "DELETE");
+    });
+
+    test("chat shares the service session and sends a text once only on an explicit valid operator POST", async () => {
+      assert.equal(
+        (await request("/chat/threads", "GET", undefined, false)).status,
+        401,
+      );
+      await importAndValidate();
+      const rotations = mock.refreshCount;
+      mock.chatThreads = [
+        {
+          id: 42,
+          project: { title: "Demo" },
+          client: { id: 4, name: "Klien Demo" },
+          worker: { id: 3 },
+        },
+      ];
+      assert.equal((await request("/chat/threads")).data[0].name, "Klien Demo");
+      assert.deepEqual(
+        (await request("/chat/threads/42/messages")).data.items,
+        [],
+      );
+      assert.equal(
+        (await request("/chat/threads/42/messages", "POST", { body: " " }))
+          .status,
+        400,
+      );
+      assert.equal(mock.chatPosts.length, 0);
+      assert.equal(
+        (
+          await request("/chat/threads/42/messages", "POST", {
+            body: " uji lokal ",
+          })
+        ).data.id,
+        99,
+      );
+      mock.lostChat = true;
+      assert.equal(
+        (
+          await request("/chat/threads/42/messages", "POST", {
+            body: "respons hilang",
+          })
+        ).status,
+        503,
+      );
+      assert.deepEqual(mock.chatPosts, [
+        { body: "uji lokal" },
+        { body: "respons hilang" },
+      ]);
+      assert.equal(mock.refreshCount, rotations);
+    });
+    test("chat alerts page through new client messages only, retry GOWA and persist across restart", async () => {
+      await importAndValidate();
+      const now = new Date().toISOString();
+      mock.chatThreads = [
+        {
+          id: 42,
+          client: { id: 4 },
+          worker: { id: 3 },
+          project: { title: "Demo" },
+          last_message_at: now,
+        },
+      ];
+      mock.chatRows = [
+        [6, 3],
+        [5, 4],
+        [4, 8],
+        [3, 4],
+        [2, 4],
+      ].map(([id, sender_id]) => ({
+        id,
+        sender_id,
+        thread_id: 42,
+        sender: { name: "Demo" },
+        body: "pesan " + id,
+        created_at: id === 2 ? "2020-01-01T00:00:00Z" : now,
+      }));
+      mock.failGowa = true;
+      await request("/monitor/check", "POST");
+      mock.failGowa = false;
+      await request("/monitor/check", "POST");
+      assert.equal(mock.messages.length, 2);
+      assert.match(mock.messages[0].message, /pesan 3/);
+      assert.match(mock.messages[1].message, /pesan 5/);
+      await stopApi();
+      await startApi();
+      await request("/monitor/check", "POST");
+      assert.equal(mock.messages.length, 2);
+      assert.deepEqual(mock.chatPosts, []);
     });
 
     test("requires panel login and rejects mutations from other origins", async () => {
