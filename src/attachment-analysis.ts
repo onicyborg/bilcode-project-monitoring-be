@@ -96,7 +96,6 @@ export async function verifyCoverage(
       body: JSON.stringify({
         model,
         max_tokens: 2000,
-        thinking: { type: "disabled" },
         messages: [
           {
             role: "system",

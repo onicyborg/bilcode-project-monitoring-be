@@ -26,7 +26,7 @@ import {
 import { draftFailure } from "./draft-failure";
 
 type Authorized = <T>(request: (token: string) => Promise<T>) => Promise<T>;
-const model = "deepseek/deepseek-v4.1-flash-1017";
+const model = "openai/gpt-5.6-luna";
 const json = (value: unknown) => value as Prisma.InputJsonValue;
 const messageParts = (heading: string, value: unknown) => {
   const chars = Array.from(
@@ -533,9 +533,7 @@ export class Bids {
       },
       body: JSON.stringify({
         model,
-        temperature: 0.2,
         max_tokens: 5000,
-        thinking: { type: "disabled" },
         response_format: { type: "json_object" },
         messages: [
           {

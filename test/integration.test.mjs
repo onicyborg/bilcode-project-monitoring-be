@@ -226,6 +226,9 @@ describe(
           let raw = "";
           for await (const chunk of req) raw += chunk;
           const body = JSON.parse(raw);
+          assert.equal(body.model, "openai/gpt-5.6-luna");
+          assert.equal(body.thinking, undefined);
+          assert.equal(body.temperature, undefined);
           if (
             body.messages?.[0]?.content?.startsWith(
               "Periksa proposal terhadap sumber",
@@ -243,7 +246,6 @@ describe(
                 },
               ],
             });
-          assert.equal(body.model, "deepseek/deepseek-v4.1-flash-1017");
           assert.equal(body.messages.length, 2);
           assert.equal(body.messages[0].role, "system");
           assert.match(
