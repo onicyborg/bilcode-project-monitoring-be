@@ -26,6 +26,28 @@ export function threadList(data: Record<string, unknown>) {
           ? client?.name || "Klien"
           : "Admin Bilcode",
       project: str(project?.title),
+      projectId: id(project?.id),
+      deadline: str(project?.deadline),
+      progress: typeof project?.progress === "number" ? project.progress : 0,
+      docs: Array.isArray(project?.reference_files)
+        ? project.reference_files.map(attachment).filter((a) => a.url)
+        : [],
+      milestones: Array.isArray(project?.milestones)
+        ? project.milestones
+            .filter(isRecord)
+            .map((m) => str(m.title))
+            .filter(Boolean)
+        : [],
+      names: [person(t.client)?.name, person(t.worker)?.name, "admin"].filter(
+        Boolean,
+      ),
+
+      workerName: person(t.worker)?.name || "Worker",
+      clientReadAt: isRecord(t.read_receipts)
+        ? str(t.read_receipts.client)
+        : "",
+      muted: Boolean(t.muted ?? t.is_muted),
+      archived: Boolean(t.archived),
       clientId: client?.id,
       workerId: person(t.worker)?.id,
       unread: Boolean(t.unread),
@@ -34,10 +56,37 @@ export function threadList(data: Record<string, unknown>) {
     };
   });
 }
+export function attachment(value: unknown) {
+  const a = isRecord(value) ? value : { url: value };
+  const raw = str(a.url) || str(a.path);
+  let url = "",
+    filename = "";
+  try {
+    if (raw && !raw.startsWith("//")) {
+      const u = new URL(raw, "https://cdn.bilcode.id/");
+      if (u.protocol === "https:" && !u.username && !u.password) {
+        url = u.href;
+        filename = decodeURIComponent(u.pathname.split("/").pop() || "");
+      }
+    }
+  } catch {}
+  const name = str(a.name) || filename || "Lampiran";
+  const extension = (name || filename).split(".").pop()?.toLowerCase() || "";
+  const kind = ["png", "jpeg", "jpg", "webp", "gif", "avif"].includes(extension)
+    ? "image"
+    : ["mp4", "webm", "mov"].includes(extension)
+      ? "video"
+      : "file";
+  return { name, url, kind };
+}
 export function message(value: unknown, thread: number) {
   const m = item(value);
   if (m.thread_id != null && m.thread_id !== thread)
     throw new UpstreamError("Percakapan tidak sesuai.");
+  const files =
+    !m.deleted_at && Array.isArray(m.attachments)
+      ? m.attachments.map(attachment)
+      : [];
   return {
     id: Number(m.id),
     senderId: id(m.sender_id),
@@ -46,12 +95,24 @@ export function message(value: unknown, thread: number) {
     body: m.deleted_at ? "" : str(m.body),
     deleted: Boolean(m.deleted_at),
     time: str(m.created_at),
-    attachments:
-      !m.deleted_at && Array.isArray(m.attachments)
-        ? m.attachments.map((a) =>
-            isRecord(a) ? str(a.name) || "Lampiran" : "Lampiran",
-          )
-        : [],
+    pinned: Boolean(m.pinned_at),
+    edited: Boolean(m.edited_at),
+    reply: isRecord(m.reply_to)
+      ? {
+          name: person(m.reply_to.sender)?.name || "Pengirim",
+          body: m.reply_to.deleted_at
+            ? "Pesan dihapus"
+            : str(m.reply_to.body) || "Lampiran",
+        }
+      : null,
+    reactions: Array.isArray(m.reactions)
+      ? m.reactions
+          .filter(isRecord)
+          .map((r) => str(r.emoji))
+          .filter(Boolean)
+      : [],
+    files,
+    attachments: files.map((a) => a.name),
   };
 }
 export function historyPath(id: number, page?: number) {

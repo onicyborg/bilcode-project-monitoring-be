@@ -1,3 +1,4 @@
+import { ChatUploads } from "./chat-upload";
 import { Module } from "@nestjs/common";
 import { APP_GUARD } from "@nestjs/core";
 import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
@@ -37,6 +38,7 @@ import {
     ChatController,
   ],
   providers: [
+    ChatUploads,
     Database,
     Secrets,
     Audit,

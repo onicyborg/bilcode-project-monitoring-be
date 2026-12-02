@@ -1,6 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import {
   IsBoolean,
+  IsArray,
+  ArrayMaxSize,
   IsEmail,
   IsIn,
   IsInt,
@@ -118,9 +120,35 @@ export class LogQueryDto extends PageDto {
 }
 
 export class ChatTextDto {
-  @ApiProperty() @IsString() @Matches(/\S/) @MaxLength(4000) body!: string;
+  @IsOptional() @IsString() @MaxLength(4000) body?: string;
+  @IsOptional() @IsInt() @Min(1) reply_to_id?: number;
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(12)
+  @IsString({ each: true })
+  @MaxLength(6000, { each: true })
+  files?: string[];
 }
-
+export class UploadMetaDto {
+  @IsString() @Matches(/^[^\x00-\x1f/\\]{1,255}$/u) filename!: string;
+  @IsString() @Matches(/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i) mime_type!: string;
+  @IsInt() @Min(1) @Max(104857600) size!: number;
+}
+export class TicketDto {
+  @IsString() @MinLength(1) @MaxLength(6000) ticket!: string;
+}
+export class ChatEditDto {
+  @IsString() @Matches(/\S/) @MaxLength(4000) body!: string;
+}
+export class ChatReactDto {
+  @IsString() @MinLength(1) @MaxLength(32) emoji!: string;
+}
+export class ChatSearchDto {
+  @IsString() @Matches(/\S/) @MaxLength(200) q!: string;
+}
+export class SocketDto {
+  @Matches(/^\d{1,20}\.\d{1,20}$/) socketId!: string;
+}
 export class ChatPageDto {
   @ApiPropertyOptional()
   @IsOptional()
@@ -128,4 +156,13 @@ export class ChatPageDto {
   @IsInt()
   @Min(1)
   page?: number;
+}
+
+export class ChatDownloadDto {
+  @IsString() @MaxLength(8192) url!: string;
+}
+
+export class RoomProgressDto {
+  @IsInt() @Min(0) @Max(100) progress!: number;
+  @IsOptional() @IsString() @MaxLength(1000) note?: string;
 }

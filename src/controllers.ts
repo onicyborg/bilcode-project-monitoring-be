@@ -1,4 +1,11 @@
+import { ChatUploads } from "./chat-upload";
+import { Readable } from "node:stream";
+import { FileInterceptor } from "@nestjs/platform-express";
 import {
+  BadRequestException,
+  StreamableFile,
+  UseInterceptors,
+  UploadedFile,
   Body,
   Controller,
   Delete,
@@ -28,6 +35,14 @@ import { Database } from "./database";
 import {
   CookieDto,
   ChatTextDto,
+  UploadMetaDto,
+  TicketDto,
+  SocketDto,
+  ChatSearchDto,
+  ChatReactDto,
+  ChatEditDto,
+  ChatDownloadDto,
+  RoomProgressDto,
   ChatPageDto,
   LoginDto,
   LogQueryDto,
@@ -43,23 +58,158 @@ import { SaveBidDraftDto, SubmitBidDto, BidsQueryDto } from "./dto";
 @ApiTags("Chat")
 @ApiBearerAuth()
 @UseGuards(AdminGuard)
-@Controller("chat/threads")
+@Controller("chat")
 export class ChatController {
-  constructor(private readonly monitor: Monitor) {}
-  @Get() list() {
+  constructor(
+    private readonly monitor: Monitor,
+    private readonly uploads: ChatUploads,
+  ) {}
+  @Post("threads/:id/uploads") startFile(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() meta: UploadMetaDto,
+  ) {
+    return this.uploads.start(id, meta);
+  }
+  @Throttle({ default: { limit: 720, ttl: 60000 } })
+  @Post("threads/:id/uploads/:key/chunks/:offset")
+  @UseInterceptors(
+    FileInterceptor("file", {
+      limits: { fileSize: 2 * 1048576, files: 1, fields: 0 },
+    }),
+  )
+  chunk(
+    @Param("id", ParseIntPipe) id: number,
+    @Param("key", ParseUUIDPipe) key: string,
+    @Param("offset", ParseIntPipe) offset: number,
+    @UploadedFile() file: { buffer: Buffer },
+  ) {
+    return this.uploads.chunk(id, key, offset, file?.buffer);
+  }
+  @Post("threads/:id/uploads/:key/finish") finishFile(
+    @Param("id", ParseIntPipe) id: number,
+    @Param("key", ParseUUIDPipe) key: string,
+  ) {
+    return this.uploads.finish(id, key, (blob, meta) =>
+      this.monitor.uploadBlob(id, blob, meta.filename),
+    );
+  }
+  @Get("threads") list() {
     return this.monitor.chatThreads();
   }
-  @Get(":id/messages") history(
+  @Get("threads/:id/messages") history(
     @Param("id", ParseIntPipe) id: number,
     @Query() query: ChatPageDto,
   ) {
     return this.monitor.chatHistory(id, query.page);
   }
-  @Post(":id/messages") send(
+  @Post("threads/:id/messages") send(
     @Param("id", ParseIntPipe) id: number,
     @Body() dto: ChatTextDto,
   ) {
-    return this.monitor.sendChat(id, dto.body);
+    return this.monitor.sendChat(id, dto);
+  }
+  @Post("threads/:id/presign") presign(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: UploadMetaDto,
+  ) {
+    return this.monitor.presignChat(id, dto);
+  }
+  @Post("threads/:id/complete") complete(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: TicketDto,
+  ) {
+    return this.monitor.completeChat(id, dto.ticket);
+  }
+  @Post("threads/:id/upload")
+  @UseInterceptors(
+    FileInterceptor("file", {
+      limits: { files: 1, fields: 0, fileSize: 3 * 1048576 },
+    }),
+  )
+  upload(
+    @Param("id", ParseIntPipe) id: number,
+    @UploadedFile() file: Parameters<Monitor["uploadChat"]>[1],
+  ) {
+    return this.monitor.uploadChat(id, file);
+  }
+  @Post("threads/:id/socket") socket(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: SocketDto,
+  ) {
+    return this.monitor.authorizeChatSocket(id, dto.socketId);
+  }
+  @Get("threads/:id/media") media(@Param("id", ParseIntPipe) id: number) {
+    return this.monitor.chatMedia(id);
+  }
+  @Get("threads/:id/search") search(
+    @Param("id", ParseIntPipe) id: number,
+    @Query() dto: ChatSearchDto,
+  ) {
+    return this.monitor.chatSearch(id, dto.q);
+  }
+  @Post("threads/:id/read") read(@Param("id", ParseIntPipe) id: number) {
+    return this.monitor.threadAction(id, "read");
+  }
+  @Post("threads/:id/mute") mute(@Param("id", ParseIntPipe) id: number) {
+    return this.monitor.threadAction(id, "mute");
+  }
+  @Post("threads/:id/archive") archive(@Param("id", ParseIntPipe) id: number) {
+    return this.monitor.threadAction(id, "archive");
+  }
+  @Put("messages/:id") edit(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: ChatEditDto,
+  ) {
+    return this.monitor.messageAction(id, "PUT", "", { body: dto.body.trim() });
+  }
+  @Delete("messages/:id") remove(@Param("id", ParseIntPipe) id: number) {
+    return this.monitor.messageAction(id, "DELETE", "");
+  }
+  @Post("messages/:id/pin") pin(@Param("id", ParseIntPipe) id: number) {
+    return this.monitor.messageAction(id, "POST", "/pin");
+  }
+  @Post("messages/:id/reactions") react(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: ChatReactDto,
+  ) {
+    return this.monitor.messageAction(id, "POST", "/reactions", {
+      emoji: dto.emoji,
+    });
+  }
+  @Post("threads/:id/progress")
+  progress(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: RoomProgressDto,
+  ) {
+    return this.monitor.chatProgress(id, dto.progress, dto.note);
+  }
+  @Post("download")
+  async download(@Body() dto: ChatDownloadDto) {
+    const u = URL.parse(dto.url);
+    if (
+      !u ||
+      u.username ||
+      u.password ||
+      !["https://cdn.bilcode.id", "https://api.bilcode.id"].includes(
+        u.origin,
+      ) ||
+      (u.hostname === "api.bilcode.id" && !u.pathname.startsWith("/storage/"))
+    )
+      throw new BadRequestException(
+        "Alamat penyimpanan lampiran tidak dikenali.",
+      );
+    const response = await fetch(u, {
+      redirect: "error",
+      signal: AbortSignal.timeout(120000),
+    });
+    if (!response.ok || !response.body)
+      throw new BadRequestException(
+        "Lampiran tidak dapat diunduh. Segarkan percakapan dan coba lagi.",
+      );
+    return new StreamableFile(
+      Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),
+      { type: "application/octet-stream", disposition: "attachment" },
+    );
   }
 }
 

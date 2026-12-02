@@ -41,8 +41,15 @@ async function call(
       ...options,
       redirect: "error",
       signal: signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(15000)])
-        : AbortSignal.timeout(15000),
+        ? AbortSignal.any([
+            signal,
+            AbortSignal.timeout(
+              options.body instanceof FormData ? 180000 : 15000,
+            ),
+          ])
+        : AbortSignal.timeout(
+            options.body instanceof FormData ? 180000 : 15000,
+          ),
     });
     if (!response.ok) {
       let code: string | undefined;
@@ -84,6 +91,7 @@ async function call(
         details,
       );
     }
+    if (response.status === 204) return { data: {}, response };
     let data: unknown;
     try {
       data = await response.json();
@@ -245,24 +253,26 @@ export class Upstream {
     token: string,
     path: string,
     signal: AbortSignal,
-    body?: { body: string },
+    body?: Record<string, unknown> | FormData,
+    method = body ? "POST" : "GET",
   ) {
     const base = process.env.BILCODE_API_URL || "https://api.bilcode.id/api";
+    const url =
+      path === "/broadcasting/auth" ? new URL(path, base).href : base + path;
+    const multipart = body instanceof FormData;
     const { data } = await call(
-      base + "/messages/threads" + path,
+      url,
       {
-        method: body ? "POST" : "GET",
+        method,
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: "application/json",
-          ...(body
-            ? {
-                "Content-Type": "application/json",
-                Origin: "https://dashboard.bilcode.id",
-              }
+          ...(method !== "GET"
+            ? { Origin: "https://dashboard.bilcode.id" }
             : {}),
+          ...(body && !multipart ? { "Content-Type": "application/json" } : {}),
         },
-        ...(body ? { body: JSON.stringify(body) } : {}),
+        ...(body ? { body: multipart ? body : JSON.stringify(body) } : {}),
       },
       signal,
     );

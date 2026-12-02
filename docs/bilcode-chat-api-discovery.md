@@ -102,8 +102,10 @@ Before implementation is considered complete: verify authenticated GET response 
 
 ## Implemented in the monitoring panel
 
-The protected panel at `/chat` lists conversations, paginates message history, and sends text on the operator's explicit Send action. Incoming attachments show their names. Foreground polling is every 15 seconds. Background checks only read chat. The backend uses the existing session and never independently rotates credentials during a scheduled scan.
+The protected panel at `/chat` lists conversations, paginates message history, and sends text on the operator's explicit Send action. Incoming attachments have a separate download control. Supported images open in a preview dialog and videos have inline playback. The selected room subscribes to private Reverb message and typing events, with foreground polling every 15 seconds. Read receipts are triggered explicitly from room tools. Background checks only read chat. The backend uses the existing session and never independently rotates credentials during a scheduled scan.
 
 Each monitoring cycle checks for new client messages and sends a preview and thread link to the configured operator WhatsApp number. The ChatCursor migration establishes the earliest notification time; previously received chat remains available in history. Per-thread checkpoints advance after gateway acknowledgement and survive backend restarts. A lost acknowledgement can result in a repeated WhatsApp alert. Failures appear as CHAT_SYNC_FAILED in the notification log. No new environment keys are required.
 
-Chat POST acceptance, pagination, GOWA failure recovery, and restart behavior were exercised against local substitutes. Production delivery to a client was deliberately not tested.
+Uploads use Bilcode’s signed storage PUT when available. The fallback forwards multipart data through the service session. Larger fallback transfers stage 192 KiB chunks on the backend to stay within the existing reverse proxy limit. Short-lived encrypted tickets bind completed attachments to their room. Submitting an attachment-only message is supported.
+
+Chat payloads, pagination, attachment transfers, GOWA failure recovery, and restart behavior were exercised against local substitutes. Production delivery to a client was deliberately not tested.
