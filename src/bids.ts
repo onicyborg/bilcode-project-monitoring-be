@@ -125,7 +125,12 @@ export function validateProposal(value: unknown, maxDays: number) {
   };
 }
 
-function parseGeneratedProposal(content: unknown, maxDays: number) {
+function parseGeneratedAnalysis(
+  content: unknown,
+): Record<string, unknown> & {
+  is_system_development: boolean;
+  reason: string;
+} {
   if (typeof content !== "string" || content.length > 40000)
     throw new Error("Invalid AI content");
   let analysis: unknown;
@@ -147,8 +152,14 @@ function parseGeneratedProposal(content: unknown, maxDays: number) {
     analysis.reason.length > 1000
   )
     throw new Error("Invalid AI classification");
-  return { analysis, proposal: validateProposal(analysis.bid, maxDays) };
+  return {
+    ...analysis,
+    is_system_development: analysis.is_system_development,
+    reason: analysis.reason,
+  };
 }
+
+type Generation = { autoBid: boolean; attempts: number; development: boolean };
 
 @Injectable()
 export class Bids {
@@ -484,6 +495,11 @@ export class Bids {
     signal: AbortSignal,
     context?: AttachmentContext,
     correction?: string,
+    generation: Generation = {
+      autoBid: false,
+      attempts: 0,
+      development: false,
+    },
   ): Promise<{
     isDevelopment: boolean;
     reason: string;
@@ -497,7 +513,17 @@ export class Bids {
       process.env.NODE_ENV === "test"
         ? process.env.TEST_VIKEY_URL || "https://api.vikey.ai/v1"
         : "https://api.vikey.ai/v1";
-    const response = await fetch(`${base}/chat/completions`, {
+    const canRetry = () =>
+      !signal.aborted &&
+      generation.attempts <
+        (generation.autoBid && generation.development ? 5 : 2);
+    const correct = (instruction: string) =>
+      this.generate(payload, signal, context, instruction, generation);
+    const repairFormat =
+      "Koreksi respons sebelumnya. Berikan hanya satu objek JSON yang dapat diparse. Escape baris baru serta tanda kutip di dalam string. Lengkapi semua field, gunakan boolean asli, dan samakan kedua estimated_days dengan bilangan bulat dalam rentang. Ringkas isi setiap field.";
+    signal.throwIfAborted();
+    generation.attempts++;
+    const request: RequestInit = {
       method: "POST",
       redirect: "error",
       signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
@@ -556,8 +582,31 @@ export class Bids {
           },
         ],
       }),
-    });
+    };
+    let response: Response;
+    try {
+      response = await fetch(`${base}/chat/completions`, request);
+    } catch (error) {
+      if (
+        generation.autoBid &&
+        generation.development &&
+        canRetry() &&
+        (error instanceof TypeError ||
+          (error instanceof Error && error.name === "TimeoutError"))
+      )
+        return correct(repairFormat);
+      throw error;
+    }
     if (!response.ok) {
+      if (
+        response.status >= 500 &&
+        generation.autoBid &&
+        generation.development &&
+        canRetry()
+      ) {
+        await response.body?.cancel();
+        return correct(repairFormat);
+      }
       const body: unknown = await response.json().catch(() => null);
       throw new UpstreamError(
         "AI upstream failed",
@@ -572,21 +621,18 @@ export class Bids {
     }
     const result = await response.json();
     const choice = result.choices?.[0];
-    let parsed: ReturnType<typeof parseGeneratedProposal>;
+    let analysis: ReturnType<typeof parseGeneratedAnalysis>;
+    let proposal: ReturnType<typeof validateProposal>;
     try {
       if (choice?.finish_reason !== "stop")
         throw new Error("Invalid AI completion");
-      parsed = parseGeneratedProposal(choice.message?.content, maxDays);
+      analysis = parseGeneratedAnalysis(choice.message?.content);
+      generation.development = analysis.is_system_development;
+      proposal = validateProposal(analysis.bid, maxDays);
     } catch (error) {
-      if (correction || signal.aborted) throw error;
-      return this.generate(
-        payload,
-        signal,
-        context,
-        "Koreksi respons sebelumnya. Berikan hanya satu objek JSON yang dapat diparse. Escape baris baru serta tanda kutip di dalam string. Lengkapi semua field, gunakan boolean asli, dan samakan kedua estimated_days dengan bilangan bulat dalam rentang. Ringkas isi setiap field.",
-      );
+      if (!canRetry()) throw error;
+      return correct(repairFormat);
     }
-    const { analysis, proposal } = parsed;
     const notes = context ? evidenceIssues(analysis, context) : [];
     if (
       context &&
@@ -596,12 +642,9 @@ export class Bids {
           n.includes("bukti") ||
           n.includes("Struktur"),
       ) &&
-      !correction
+      canRetry()
     ) {
-      return this.generate(
-        payload,
-        signal,
-        context,
+      return correct(
         "Perbaiki respons: setiap file teks wajib memiliki requirements dengan source_id dan kutipan pendek kontinu persis dari teks sumber. Jangan parafrase quote.",
       );
     }
@@ -615,13 +658,10 @@ export class Bids {
       );
       if (
         coverage.length &&
-        !correction &&
+        canRetry() &&
         !coverage.some((n) => n.includes("belum"))
       )
-        return this.generate(
-          payload,
-          signal,
-          context,
+        return correct(
           "Perbaiki kekurangan proposal berdasarkan sumber, tanpa menambah lingkup: " +
             coverage.join("; ").slice(0, 4000),
         );
@@ -645,8 +685,8 @@ export class Bids {
             uncertainties: analysis.uncertainties || [],
           }
         : null,
-      isDevelopment: analysis.is_system_development === true,
-      reason: String(analysis.reason).trim(),
+      isDevelopment: analysis.is_system_development,
+      reason: analysis.reason.trim(),
       proposal,
     };
   }
@@ -655,6 +695,7 @@ export class Bids {
     signal: AbortSignal,
     retry = false,
     replaceEdited = false,
+    autoBid = false,
   ) {
     const project = await this.db.bidProject.findUniqueOrThrow({
       where: { projectId },
@@ -731,11 +772,14 @@ export class Bids {
         analysis: Prisma.DbNull,
       },
     });
+    const generation: Generation = { autoBid, attempts: 0, development: false };
     try {
       const analysis = await this.generate(
         project.payload as Record<string, unknown>,
         signal,
         context.sources.length || context.notes.length ? context : undefined,
+        undefined,
+        generation,
       );
       if (signal.aborted) throw new Error("Cancelled");
       return await this.db.bidDraft.update({
@@ -758,7 +802,11 @@ export class Bids {
         where: { projectId },
         data: {
           state: "FAILED",
-          lastError: draftFailure(error, signal.aborted),
+          lastError:
+            draftFailure(error, signal.aborted) +
+            (generation.attempts > 2
+              ? ` Percobaan AI: ${generation.attempts}.`
+              : ""),
         },
       });
       throw error;
@@ -786,7 +834,13 @@ export class Bids {
       if (await this.db.bidApplication.findUnique({ where: { projectId } }))
         continue;
       try {
-        const draft = await this.prepare(projectId, signal);
+        const draft = await this.prepare(
+          projectId,
+          signal,
+          false,
+          false,
+          config.autoBid,
+        );
         if (
           !config.autoBid ||
           draft.state !== "READY" ||
