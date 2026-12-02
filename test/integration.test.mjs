@@ -551,7 +551,7 @@ describe(
     beforeEach(async () => {
       await request("/monitor/stop", "POST");
       await pool.query(
-        'TRUNCATE "BidDraft", "BidAttempt", "BidStatusEvent", "BidApplication", "BidProject", "BidSyncState", "Notification", "CheckRun", "EventLog"',
+        'TRUNCATE "BidGenerationLog", "BidDraft", "BidAttempt", "BidStatusEvent", "BidApplication", "BidProject", "BidSyncState", "Notification", "CheckRun", "EventLog"',
       );
       await pool.query(
         'UPDATE "MonitorState" SET "authAlerted"=false, "lastError"=NULL, "lastCheckAt"=NULL, "lastSuccessAt"=NULL',
@@ -1424,6 +1424,22 @@ describe(
       );
       assert.equal(mock.aiCalls, 2);
       assert.equal(mock.bidPosts.length, 0);
+      const projectId = mock.projects[0].id;
+      const path = `/bids/projects/${projectId}/generation-logs?limit=5`;
+      assert.equal((await request(path, "GET", undefined, false)).status, 401);
+      const history = await request(path);
+      assert.equal(history.status, 200);
+      assert.deepEqual(
+        history.data.map((row) => row.status),
+        ["SUCCESS", "RETRY"],
+      );
+      assert.equal(history.data[1].response, "invalid-json");
+      assert.match(history.data[1].reason, /JSON/);
+      assert.match(history.data[0].prompt, /Koreksi respons sebelumnya/);
+      assert.ok(
+        !history.data.some((row) => row.prompt.includes("mock-ai-secret")),
+      );
+      assert.equal(history.data[0].httpStatus, 200);
     });
     test("validated development classification permits up to five proposal attempts in one cycle", async () => {
       mock.projects = [sampleProject()];
