@@ -189,3 +189,10 @@ model BidSyncState {
   lastSyncedAt DateTime?
   lastError    String?
 }
+
+model ChatCursor {
+  threadId Int @id
+  lastId Int @default(0)
+  observedAt DateTime?
+  startedAt DateTime @default(now())
+}

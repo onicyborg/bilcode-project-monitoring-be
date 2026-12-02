@@ -27,6 +27,8 @@ import { Audit } from "./audit";
 import { Database } from "./database";
 import {
   CookieDto,
+  ChatTextDto,
+  ChatPageDto,
   LoginDto,
   LogQueryDto,
   PageDto,
@@ -37,6 +39,29 @@ import {
 import { Monitor } from "./monitor";
 import { Bids } from "./bids";
 import { SaveBidDraftDto, SubmitBidDto, BidsQueryDto } from "./dto";
+
+@ApiTags("Chat")
+@ApiBearerAuth()
+@UseGuards(AdminGuard)
+@Controller("chat/threads")
+export class ChatController {
+  constructor(private readonly monitor: Monitor) {}
+  @Get() list() {
+    return this.monitor.chatThreads();
+  }
+  @Get(":id/messages") history(
+    @Param("id", ParseIntPipe) id: number,
+    @Query() query: ChatPageDto,
+  ) {
+    return this.monitor.chatHistory(id, query.page);
+  }
+  @Post(":id/messages") send(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: ChatTextDto,
+  ) {
+    return this.monitor.sendChat(id, dto.body);
+  }
+}
 
 @ApiTags("Bids")
 @ApiBearerAuth()

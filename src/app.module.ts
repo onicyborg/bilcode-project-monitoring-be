@@ -17,6 +17,7 @@ import {
   SessionController,
   SettingsController,
   BidsController,
+  ChatController,
 } from "./controllers";
 
 @Module({
@@ -33,6 +34,7 @@ import {
     SessionController,
     SettingsController,
     BidsController,
+    ChatController,
   ],
   providers: [
     Database,

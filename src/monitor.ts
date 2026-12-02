@@ -7,6 +7,13 @@ import {
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { Client } from "pg";
+import {
+  threadList,
+  historyPath,
+  messagePage,
+  message,
+  notifyChat,
+} from "./chat";
 import { Bids } from "./bids";
 import { createHash } from "node:crypto";
 import { Database } from "./database";
@@ -110,6 +117,7 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   private controller?: AbortController;
   private inFlight?: Promise<void>;
+  private scanSignal?: AbortSignal;
   private pauseRequested = true;
   private busy = false;
   private accessToken?: string;
@@ -290,6 +298,94 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
       await this.refresh(signal);
       return request(this.accessToken!);
     }
+  }
+  private chatRequest(
+    path: string,
+    signal: AbortSignal,
+    body?: { body: string },
+  ) {
+    return this.authorized(
+      (token) => this.upstream.chat(token, path, signal, body),
+      signal,
+    );
+  }
+  private async chatOperation<T>(
+    path: string,
+    parse: (data: Record<string, unknown>) => T,
+    body?: { body: string },
+  ) {
+    const run = async (signal: AbortSignal, cachedToken?: string) => {
+      try {
+        const data = cachedToken
+          ? await this.upstream.chat(cachedToken, path, signal, body)
+          : await this.chatRequest(path, signal, body);
+        return parse(data);
+      } catch (error) {
+        if (cachedToken && error instanceof UpstreamError && error.auth)
+          throw new ConflictException(
+            "Token sesi perlu diperbarui. Coba lagi setelah pengecekan monitoring selesai.",
+          );
+        if (
+          error instanceof UpstreamError &&
+          error.status &&
+          error.status < 500
+        )
+          throw new BadRequestException(
+            `Bilcode menolak permintaan chat (HTTP ${error.status}).`,
+          );
+        throw new ServiceUnavailableException(
+          body
+            ? "Pengiriman belum terkonfirmasi. Periksa riwayat sebelum mengirim kembali."
+            : "Percakapan belum dapat dimuat dari Bilcode.",
+        );
+      }
+    };
+    this.assertLease();
+    // During a scheduled scan the monitor remains the sole refresh owner.
+    if (this.scanSignal && !this.scanSignal.aborted && this.accessToken)
+      return run(this.scanSignal, this.accessToken);
+    if (this.busy || this.inFlight)
+      throw new ConflictException("Sesi sedang digunakan. Coba sebentar lagi.");
+    return this.exclusive(async () => {
+      this.assertLease();
+      const session = await this.db.bilcodeSession.findUniqueOrThrow({
+        where: { id: "main" },
+      });
+      if (session.authStatus !== "VALID")
+        throw new BadRequestException("Validasi sesi Bilcode terlebih dahulu.");
+      this.controller = new AbortController();
+      try {
+        return await run(this.controller.signal);
+      } finally {
+        this.controller = undefined;
+      }
+    });
+  }
+  chatThreads() {
+    return this.chatOperation("", threadList);
+  }
+  private async history(
+    id: number,
+    page: number | undefined,
+    signal: AbortSignal,
+  ) {
+    return messagePage(
+      await this.chatRequest(historyPath(id, page), signal),
+      id,
+      page,
+    );
+  }
+  chatHistory(id: number, page?: number) {
+    return this.chatOperation(historyPath(id, page), (data) =>
+      messagePage(data, id, page),
+    );
+  }
+  sendChat(id: number, body: string) {
+    return this.chatOperation(
+      `/${id}/messages`,
+      (data) => message(data.message, id),
+      { body: body.trim() },
+    );
   }
   async refreshBidDashboard() {
     return this.bidOperation(async (signal) => {
@@ -795,6 +891,7 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
     let newProjects = 0;
     let sent = 0;
     try {
+      this.scanSignal = signal;
       try {
         await this.bids.sync(
           (request) => this.authorized(request, signal),
@@ -875,6 +972,23 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
         }
       }
       await this.bids.notify(config, signal);
+      try {
+        await notifyChat(
+          this.db,
+          threadList(await this.chatRequest("", signal)),
+          (id, page) => this.history(id, page, signal),
+          (text) => this.upstream.send(config, text, signal),
+          signal,
+        );
+      } catch {
+        signal.throwIfAborted();
+        await this.audit.record(
+          "CHAT_SYNC_FAILED",
+          "Chat atau notifikasi WhatsApp belum tersinkron. Akan dicoba pada pengecekan berikutnya.",
+          "WARNING",
+          "NOTIFICATION",
+        );
+      }
       await this.db.checkRun.update({
         where: { id: run.id },
         data: {
@@ -938,6 +1052,7 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
         cancelled ? "INFO" : "ERROR",
       );
     } finally {
+      this.scanSignal = undefined;
       this.busy = false;
       this.controller = undefined;
     }
