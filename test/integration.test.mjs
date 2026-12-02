@@ -280,15 +280,17 @@ describe(
               {
                 finish_reason: "stop",
                 message: {
-                  content: mock.malformedAi
-                    ? "invalid-json"
-                    : JSON.stringify({
-                        is_system_development: mock.isDevelopment ?? false,
-                        reason: "Klasifikasi berdasarkan lingkup pekerjaan.",
-                        bid: proposal,
-                        requirements: [],
-                        uncertainties: [],
-                      }),
+                  content:
+                    mock.malformedAi ||
+                    (mock.firstMalformed && mock.aiCalls === 1)
+                      ? "invalid-json"
+                      : JSON.stringify({
+                          is_system_development: mock.isDevelopment ?? false,
+                          reason: "Klasifikasi berdasarkan lingkup pekerjaan.",
+                          bid: proposal,
+                          requirements: [],
+                          uncertainties: [],
+                        }),
                 },
               },
             ],
@@ -1401,11 +1403,24 @@ describe(
       );
       assert.equal(mock.bidPosts.length, 0);
       await runScheduledCycle();
-      assert.equal(mock.aiCalls, 1);
+      assert.equal(mock.aiCalls, 2);
       assert.equal(
         (await request("/monitor/summary")).data.session.authStatus,
         "VALID",
       );
+    });
+    test("automatic discovery repairs malformed JSON without submitting a non-development project", async () => {
+      mock.projects = [sampleProject()];
+      mock.firstMalformed = true;
+      await importAndValidate();
+      await enableAutoBid();
+      await runScheduledCycle();
+      assert.equal(
+        (await request("/bids")).data.projects[0].draft.state,
+        "READY",
+      );
+      assert.equal(mock.aiCalls, 2);
+      assert.equal(mock.bidPosts.length, 0);
     });
     test("an automatically rejected bid is notified, retained and never retried by discovery", async () => {
       mock.projects = [sampleProject()];

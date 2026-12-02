@@ -125,6 +125,31 @@ export function validateProposal(value: unknown, maxDays: number) {
   };
 }
 
+function parseGeneratedProposal(content: unknown, maxDays: number) {
+  if (typeof content !== "string" || content.length > 40000)
+    throw new Error("Invalid AI content");
+  let analysis: unknown;
+  try {
+    analysis = JSON.parse(
+      content
+        .trim()
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```$/, ""),
+    );
+  } catch {
+    throw new Error("Invalid AI JSON");
+  }
+  if (
+    !isRecord(analysis) ||
+    typeof analysis.is_system_development !== "boolean" ||
+    typeof analysis.reason !== "string" ||
+    !analysis.reason.trim() ||
+    analysis.reason.length > 1000
+  )
+    throw new Error("Invalid AI classification");
+  return { analysis, proposal: validateProposal(analysis.bid, maxDays) };
+}
+
 @Injectable()
 export class Bids {
   constructor(
@@ -484,7 +509,8 @@ export class Bids {
         model,
         temperature: 0.2,
         max_tokens: 5000,
-        ...(context ? { thinking: { type: "disabled" } } : {}),
+        thinking: { type: "disabled" },
+        response_format: { type: "json_object" },
         messages: [
           {
             role: "system",
@@ -545,22 +571,22 @@ export class Bids {
       );
     }
     const result = await response.json();
-    if (context && result.choices?.[0]?.finish_reason !== "stop")
-      throw new Error("Invalid AI content");
-    const content = result.choices?.[0]?.message?.content;
-    if (typeof content !== "string" || content.length > 40000)
-      throw new Error("Invalid AI content");
-    const analysis: unknown = JSON.parse(
-      content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""),
-    );
-    if (
-      !isRecord(analysis) ||
-      typeof analysis.is_system_development !== "boolean" ||
-      typeof analysis.reason !== "string" ||
-      !analysis.reason.trim() ||
-      analysis.reason.length > 1000
-    )
-      throw new Error("Invalid AI classification");
+    const choice = result.choices?.[0];
+    let parsed: ReturnType<typeof parseGeneratedProposal>;
+    try {
+      if (choice?.finish_reason !== "stop")
+        throw new Error("Invalid AI completion");
+      parsed = parseGeneratedProposal(choice.message?.content, maxDays);
+    } catch (error) {
+      if (correction || signal.aborted) throw error;
+      return this.generate(
+        payload,
+        signal,
+        context,
+        "Koreksi respons sebelumnya. Berikan hanya satu objek JSON yang dapat diparse. Escape baris baru serta tanda kutip di dalam string. Lengkapi semua field, gunakan boolean asli, dan samakan kedua estimated_days dengan bilangan bulat dalam rentang. Ringkas isi setiap field.",
+      );
+    }
+    const { analysis, proposal } = parsed;
     const notes = context ? evidenceIssues(analysis, context) : [];
     if (
       context &&
@@ -619,9 +645,9 @@ export class Bids {
             uncertainties: analysis.uncertainties || [],
           }
         : null,
-      isDevelopment: analysis.is_system_development,
-      reason: analysis.reason.trim(),
-      proposal: validateProposal(analysis.bid, maxDays),
+      isDevelopment: analysis.is_system_development === true,
+      reason: String(analysis.reason).trim(),
+      proposal,
     };
   }
   async prepare(
