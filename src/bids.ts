@@ -23,6 +23,7 @@ import {
   evidenceIssues,
   verifyCoverage,
 } from "./attachment-analysis";
+import { generationReason, logText } from "./bid-generation-log";
 import { draftFailure } from "./draft-failure";
 
 type Authorized = <T>(request: (token: string) => Promise<T>) => Promise<T>;
@@ -125,9 +126,7 @@ export function validateProposal(value: unknown, maxDays: number) {
   };
 }
 
-function parseGeneratedAnalysis(
-  content: unknown,
-): Record<string, unknown> & {
+function parseGeneratedAnalysis(content: unknown): Record<string, unknown> & {
   is_system_development: boolean;
   reason: string;
 } {
@@ -490,6 +489,15 @@ export class Bids {
     ]);
     return { items, total, page, pages: Math.max(1, Math.ceil(total / limit)) };
   }
+  generationLogs(projectId: number, page: number, limit: number) {
+    return this.db.bidGenerationLog.findMany({
+      where: { projectId },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      skip: (page - 1) * Math.min(limit, 5),
+      take: Math.min(limit, 5),
+    });
+  }
+
   private async generate(
     payload: Record<string, unknown>,
     signal: AbortSignal,
@@ -517,8 +525,6 @@ export class Bids {
       !signal.aborted &&
       generation.attempts <
         (generation.autoBid && generation.development ? 5 : 2);
-    const correct = (instruction: string) =>
-      this.generate(payload, signal, context, instruction, generation);
     const repairFormat =
       "Koreksi respons sebelumnya. Berikan hanya satu objek JSON yang dapat diparse. Escape baris baru serta tanda kutip di dalam string. Lengkapi semua field, gunakan boolean asli, dan samakan kedua estimated_days dengan bilangan bulat dalam rentang. Ringkas isi setiap field.";
     signal.throwIfAborted();
@@ -581,112 +587,183 @@ export class Bids {
         ],
       }),
     };
-    let response: Response;
+    let httpStatus: number | undefined;
+    let finishReason: string | undefined;
+    let output: string | undefined;
+    const started = Date.now();
+    const attempt = generation.attempts;
+    const save = async (status: string, reason?: string) => {
+      if (!Number.isSafeInteger(payload.id)) return;
+      try {
+        await this.db.bidGenerationLog.create({
+          data: {
+            projectId: Number(payload.id),
+            attempt,
+            model,
+            status,
+            prompt: logText(
+              JSON.stringify(JSON.parse(String(request.body)), null, 2),
+              240000,
+            ),
+            response: output === undefined ? undefined : logText(output, 40000),
+            reason: reason ? logText(reason, 4000) : undefined,
+            httpStatus,
+            finishReason,
+            durationMs: Date.now() - started,
+          },
+        });
+      } catch {
+        console.error("Failed to persist bid generation log.");
+      }
+    };
+    const correct = async (instruction: string, reason: string) => {
+      await save("RETRY", reason);
+      return this.generate(payload, signal, context, instruction, generation);
+    };
     try {
-      response = await fetch(`${base}/chat/completions`, request);
-    } catch (error) {
+      let response: Response;
+      try {
+        response = await fetch(`${base}/chat/completions`, request);
+      } catch (error) {
+        if (
+          generation.autoBid &&
+          generation.development &&
+          canRetry() &&
+          (error instanceof TypeError ||
+            (error instanceof Error && error.name === "TimeoutError"))
+        )
+          return correct(repairFormat, generationReason(error, signal.aborted));
+        throw error;
+      }
+      httpStatus = response.status;
+      if (!response.ok) {
+        if (
+          response.status >= 500 &&
+          generation.autoBid &&
+          generation.development &&
+          canRetry()
+        ) {
+          const body = await response.json().catch(() => null);
+          output = JSON.stringify(safeResponse(body, request));
+          return correct(
+            repairFormat,
+            `Penyedia AI gagal (HTTP ${response.status}).`,
+          );
+        }
+        const body: unknown = await response.json().catch(() => null);
+        output = JSON.stringify(safeResponse(body, request));
+        throw new UpstreamError(
+          "AI upstream failed",
+          false,
+          response.status,
+          "AI_REQUEST_FAILED",
+          [],
+          safeResponse(body, {
+            headers: { Authorization: `Bearer ${process.env.VIKEY_API_KEY}` },
+          }),
+        );
+      }
+      const raw = await response.text();
+      let result;
+      try {
+        result = JSON.parse(raw);
+      } catch {
+        output = raw;
+        const error = new Error("Invalid AI JSON");
+        if (canRetry())
+          return correct(
+            repairFormat,
+            "Body HTTP penyedia tidak dapat diparse sebagai JSON.",
+          );
+        throw error;
+      }
+      const choice = result?.choices?.[0];
+      output =
+        typeof choice?.message?.content === "string"
+          ? choice.message.content
+          : JSON.stringify({ error: safeResponse(result?.error, request) });
+      finishReason =
+        typeof choice?.finish_reason === "string"
+          ? logText(choice.finish_reason, 80)
+          : undefined;
+      let analysis: ReturnType<typeof parseGeneratedAnalysis>;
+      let proposal: ReturnType<typeof validateProposal>;
+      try {
+        if (choice?.finish_reason !== "stop")
+          throw new Error("Invalid AI completion");
+        analysis = parseGeneratedAnalysis(choice.message?.content);
+        generation.development = analysis.is_system_development;
+        proposal = validateProposal(analysis.bid, maxDays);
+      } catch (error) {
+        if (!canRetry()) throw error;
+        return correct(repairFormat, generationReason(error, signal.aborted));
+      }
+      const notes = context ? evidenceIssues(analysis, context) : [];
       if (
-        generation.autoBid &&
-        generation.development &&
-        canRetry() &&
-        (error instanceof TypeError ||
-          (error instanceof Error && error.name === "TimeoutError"))
-      )
-        return correct(repairFormat);
-      throw error;
-    }
-    if (!response.ok) {
-      if (
-        response.status >= 500 &&
-        generation.autoBid &&
-        generation.development &&
+        context &&
+        notes.some(
+          (n) =>
+            n.includes("Kutipan") ||
+            n.includes("bukti") ||
+            n.includes("Struktur"),
+        ) &&
         canRetry()
       ) {
-        await response.body?.cancel();
-        return correct(repairFormat);
-      }
-      const body: unknown = await response.json().catch(() => null);
-      throw new UpstreamError(
-        "AI upstream failed",
-        false,
-        response.status,
-        "AI_REQUEST_FAILED",
-        [],
-        safeResponse(body, {
-          headers: { Authorization: `Bearer ${process.env.VIKEY_API_KEY}` },
-        }),
-      );
-    }
-    const result = await response.json();
-    const choice = result.choices?.[0];
-    let analysis: ReturnType<typeof parseGeneratedAnalysis>;
-    let proposal: ReturnType<typeof validateProposal>;
-    try {
-      if (choice?.finish_reason !== "stop")
-        throw new Error("Invalid AI completion");
-      analysis = parseGeneratedAnalysis(choice.message?.content);
-      generation.development = analysis.is_system_development;
-      proposal = validateProposal(analysis.bid, maxDays);
-    } catch (error) {
-      if (!canRetry()) throw error;
-      return correct(repairFormat);
-    }
-    const notes = context ? evidenceIssues(analysis, context) : [];
-    if (
-      context &&
-      notes.some(
-        (n) =>
-          n.includes("Kutipan") ||
-          n.includes("bukti") ||
-          n.includes("Struktur"),
-      ) &&
-      canRetry()
-    ) {
-      return correct(
-        "Perbaiki respons: setiap file teks wajib memiliki requirements dengan source_id dan kutipan pendek kontinu persis dari teks sumber. Jangan parafrase quote.",
-      );
-    }
-    if (context) {
-      const coverage = await verifyCoverage(
-        analysis,
-        context,
-        base,
-        model,
-        signal,
-      );
-      if (
-        coverage.length &&
-        canRetry() &&
-        !coverage.some((n) => n.includes("belum"))
-      )
         return correct(
-          "Perbaiki kekurangan proposal berdasarkan sumber, tanpa menambah lingkup: " +
-            coverage.join("; ").slice(0, 4000),
+          "Perbaiki respons: setiap file teks wajib memiliki requirements dengan source_id dan kutipan pendek kontinu persis dari teks sumber. Jangan parafrase quote.",
+          notes.join("\n"),
         );
-      notes.push(...coverage);
+      }
+      if (context) {
+        const coverage = await verifyCoverage(
+          analysis,
+          context,
+          base,
+          model,
+          signal,
+        );
+        if (
+          coverage.length &&
+          canRetry() &&
+          !coverage.some((n) => n.includes("belum"))
+        )
+          return correct(
+            "Perbaiki kekurangan proposal berdasarkan sumber, tanpa menambah lingkup: " +
+              coverage.join("; ").slice(0, 4000),
+            coverage.join("\n"),
+          );
+        notes.push(...coverage);
+      }
+      await save(notes.length ? "REVIEW" : "SUCCESS", notes.join("\n"));
+      return {
+        reviewNotes: [...new Set(notes)],
+        analysis: context
+          ? {
+              sources: context.sources.map((s) => ({
+                id: s.id,
+                name: s.name,
+                url: s.url,
+                hash: s.hash,
+                textCharacters: s.text.length,
+                imageCount: s.images.length,
+                notes: s.notes,
+              })),
+              visual_findings: analysis.visual_findings || [],
+              requirements: analysis.requirements || [],
+              uncertainties: analysis.uncertainties || [],
+            }
+          : null,
+        isDevelopment: analysis.is_system_development,
+        reason: analysis.reason.trim(),
+        proposal,
+      };
+    } catch (error) {
+      await save(
+        signal.aborted ? "CANCELLED" : "FAILED",
+        generationReason(error, signal.aborted),
+      );
+      throw error;
     }
-    return {
-      reviewNotes: [...new Set(notes)],
-      analysis: context
-        ? {
-            sources: context.sources.map((s) => ({
-              id: s.id,
-              name: s.name,
-              url: s.url,
-              hash: s.hash,
-              textCharacters: s.text.length,
-              imageCount: s.images.length,
-              notes: s.notes,
-            })),
-            visual_findings: analysis.visual_findings || [],
-            requirements: analysis.requirements || [],
-            uncertainties: analysis.uncertainties || [],
-          }
-        : null,
-      isDevelopment: analysis.is_system_development,
-      reason: analysis.reason.trim(),
-      proposal,
-    };
   }
   async prepare(
     projectId: number,

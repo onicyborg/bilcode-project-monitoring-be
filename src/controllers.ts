@@ -214,6 +214,12 @@ export class BidsController {
   ) {
     return this.bids.attempts(id, query.page, query.limit);
   }
+  @Get("projects/:id/generation-logs") generationLogs(
+    @Param("id", ParseIntPipe) id: number,
+    @Query() query: PageDto,
+  ) {
+    return this.bids.generationLogs(id, query.page, query.limit);
+  }
   @Post("projects/:id/prepare")
   prepareDraft(@Param("id", ParseIntPipe) id: number) {
     return this.monitor.prepareBidDraft(id);

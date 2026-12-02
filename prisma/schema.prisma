@@ -196,3 +196,20 @@ model ChatCursor {
   observedAt DateTime?
   startedAt DateTime @default(now())
 }
+
+model BidGenerationLog {
+  id String @id @default(uuid())
+  projectId Int
+  attempt Int
+  model String
+  status String
+  prompt String
+  response String?
+  reason String?
+  httpStatus Int?
+  finishReason String?
+  durationMs Int
+  createdAt DateTime @default(now())
+
+  @@index([projectId, createdAt(sort: Desc), id])
+}
