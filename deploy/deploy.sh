@@ -28,3 +28,14 @@ trap 'status=$?; trap - ERR; restore; exit "$status"' ERR
 "${compose[@]}" up -d --no-deps --wait --wait-timeout 120 api
 trap - ERR
 echo "Backend deployment healthy. Neon database migrations applied."
+
+commit="${2:-}"
+run_id="${3:-}"
+if [[ "$commit" =~ ^[a-f0-9]{40}$ && "$run_id" =~ ^[0-9]+$ ]]; then
+  if printf '{"deployed_at":"%s","commit":"%s","image":"%s","run":"https://github.com/onicyborg/bilcode-project-monitoring-be/actions/runs/%s"}\n' "$(date -u +%FT%TZ)" "$commit" "$image" "$run_id" > .last-successful-deployment.next &&
+     mv .last-successful-deployment.next last-successful-deployment.json; then
+    echo "Deployment metadata recorded."
+  else
+    echo "Unable to record deployment metadata." >&2
+  fi
+fi

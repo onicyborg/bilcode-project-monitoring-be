@@ -125,6 +125,8 @@ jobs:
           VPS_PORT: ${{ secrets.VPS_PORT }}
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_ENV: ${{ secrets.VPS_ENV }}
+          DEPLOY_COMMIT: ${{ github.sha }}
+          DEPLOY_RUN: ${{ github.run_id }}
           IMAGE: ${{ env.IMAGE_NAME }}@${{ steps.image.outputs.digest }}
           GHCR_USERNAME: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -141,10 +143,10 @@ jobs:
           export DOCKER_CONFIG="$credentials"
           trap 'rm -rf "$credentials"' EXIT
           docker login ghcr.io -u "$1" --password-stdin
-          bash "$2/deploy.sh" "$3"
+          bash "$2/deploy.sh" "$3" "$4" "$5"
           REMOTE
           )
-          printf -v remote_command 'bash -c %q -- %q %q %q' "$remote_script" "$GHCR_USERNAME" "$app_dir" "$IMAGE"
+          printf -v remote_command 'bash -c %q -- %q %q %q %q %q' "$remote_script" "$GHCR_USERNAME" "$app_dir" "$IMAGE" "$DEPLOY_COMMIT" "$DEPLOY_RUN"
           printf '%s' "$GHCR_TOKEN" | ssh -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" "$remote_command"
           echo 'Backend deployed with image digest ${{ steps.image.outputs.digest }}.' >> "$GITHUB_STEP_SUMMARY"
       - name: Clean SSH credentials
