@@ -1265,7 +1265,7 @@ describe(
         409,
       );
     });
-    test("unsupported attachments block auto submission until explicit review and never fetch private targets", async () => {
+    test("non-development drafts retain manual review for unreadable attachments", async () => {
       mock.projects = [
         {
           ...sampleProject(),
@@ -1274,7 +1274,7 @@ describe(
           ],
         },
       ];
-      mock.isDevelopment = true;
+      mock.isDevelopment = false;
       await importAndValidate();
       await enableAutoBid();
       await runScheduledCycle();
@@ -1308,6 +1308,29 @@ describe(
         revision: saved.data.revision,
       });
       assert.equal(sent.data.state, "CONFIRMED");
+      assert.equal(mock.bidPosts.length, 1);
+    });
+    test("auto-bid submits a valid development draft with unreadable attachment notes only once", async () => {
+      mock.projects = [
+        {
+          ...sampleProject(),
+          reference_files: [
+            { name: "private.pdf", url: "http://127.0.0.1/private.pdf" },
+          ],
+        },
+      ];
+      mock.isDevelopment = true;
+      await importAndValidate();
+      await enableAutoBid();
+      await runScheduledCycle();
+      const data = (await request("/bids")).data;
+      assert.equal(data.projects[0].draft.reviewRequired, true);
+      assert.equal(data.projects[0].draft.reviewApproved, false);
+      assert.equal(data.projects[0].draft.autoAttempted, true);
+      assert.equal(data.applications[0].state, "CONFIRMED");
+      assert.equal(data.applications[0].source, "AUTO");
+      assert.equal(mock.bidPosts.length, 1);
+      await runScheduledCycle();
       assert.equal(mock.bidPosts.length, 1);
     });
     test("attachment changes invalidate the project version and editor authorization is enforced", async () => {
