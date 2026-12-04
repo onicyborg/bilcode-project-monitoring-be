@@ -12,10 +12,10 @@ for name in COMMANDS:
     quick.pop("vps_" + name, None)
 plugins = config.setdefault("plugins", {})
 enabled = plugins.setdefault("enabled", [])
-if "vps-ops" not in enabled:
-    enabled.append("vps-ops")
-# The plugin registers slash commands only, separate from the model's tools.
-config.setdefault("platform_toolsets", {})["telegram"] = ["clarify"]
+for plugin in ("vps-ops", "whatsapp-gowa"):
+    if plugin not in enabled:
+        enabled.append(plugin)
+config.setdefault("platform_toolsets", {})["telegram"] = ["clarify", "whatsapp_gowa"]
 agent = config.setdefault("agent", {})
 blocked = agent.setdefault("disabled_toolsets", [])
 for item in (

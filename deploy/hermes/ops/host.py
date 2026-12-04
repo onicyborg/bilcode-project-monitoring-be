@@ -18,6 +18,7 @@ import tarfile
 import time
 import urllib.request
 from urllib.parse import urlsplit
+import whatsapp
 
 SOCKET = Path("/run/hermes-ops/ops.sock")
 STATE = Path("/var/lib/hermes-ops")
@@ -274,7 +275,11 @@ class Handler(socketserver.StreamRequestHandler):
         _, uid, _ = struct.unpack("3i", self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
         if uid != HERMES_UID:
             return
-        command = self.rfile.readline(80).decode("ascii", errors="replace").strip()
+        line = self.rfile.readline(8192)
+        if line.startswith(b"{"):
+            self.handle_whatsapp(line)
+            return
+        command = line.decode("ascii", errors="replace").strip()
         if not re.fullmatch(r"[a-z_]{1,40}", command):
             return
         try:
@@ -286,6 +291,33 @@ class Handler(socketserver.StreamRequestHandler):
             print(f"telegram_operator=1398283663 command={command} result={type(exc).__name__}", flush=True)
             result = f"Operasi gagal ({type(exc).__name__})."
         self.wfile.write((redact(result)[:MAX_OUTPUT] + "\n").encode())
+
+    def handle_whatsapp(self, line):
+        action = "unknown"
+        try:
+            payload = json.loads(line)
+            action = payload.get("action")
+            if action not in ("wa_status", "wa_send"):
+                return
+            config = json.loads(run(
+                "docker", "inspect", "--format", "{{json .Config.Env}}", SERVICES["gowa"],
+            ))
+            credential = next(
+                item.partition("=")[2].split(",", 1)[0]
+                for item in config if item.startswith("APP_BASIC_AUTH=")
+            )
+            if ":" not in credential:
+                raise ValueError("Invalid GOWA credential configuration")
+            if action == "wa_status":
+                result = "Perangkat GOWA terhubung." if whatsapp.connected(credential) else "Perangkat GOWA belum terhubung."
+            else:
+                phone, body = whatsapp.validate(payload["recipient"], payload["message"])
+                result = whatsapp.send(credential, phone, body)
+            print(f"telegram_operator=1398283663 command={action} result=finished", flush=True)
+        except Exception:
+            print("telegram_operator=1398283663 whatsapp_operation_failed", flush=True)
+            result = "Status WhatsApp belum bisa dipastikan. Cek WhatsApp sebelum mencoba lagi."
+        self.wfile.write((result + "\n").encode())
 
 
 def alerts():

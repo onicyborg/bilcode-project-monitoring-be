@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
 install -d -m 0755 /usr/local/lib/hermes-ops
-install -m 0644 host.py client.py /usr/local/lib/hermes-ops/
+install -m 0644 host.py client.py whatsapp.py /usr/local/lib/hermes-ops/
 install -d -m 0700 /var/lib/hermes-ops
 install -d -m 0755 /run/hermes-ops
 cat >/etc/systemd/system/hermes-ops.service <<'UNIT'
@@ -50,6 +50,11 @@ plugin=/opt/hermes-vikey/plugins/vps-ops
 install -d -m 0755 /opt/hermes-vikey/plugins "$plugin"
 install -m 0644 vps_plugin.py "$plugin/__init__.py"
 install -m 0644 plugin.yaml "$plugin/plugin.yaml"
+wa_plugin=/opt/hermes-vikey/plugins/whatsapp-gowa
+install -d -m 0755 "$wa_plugin"
+install -m 0644 wa_plugin.py "$wa_plugin/__init__.py"
+install -m 0644 whatsapp.py "$wa_plugin/whatsapp.py"
+install -m 0644 wa-plugin.yaml "$wa_plugin/plugin.yaml"
 python3 configure.py "$conf"
 if ! docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' hermes-vikey | grep -qx /run/hermes-ops; then
   image=$(docker inspect -f '{{.Config.Image}}' hermes-vikey)
