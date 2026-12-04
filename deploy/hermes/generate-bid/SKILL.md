@@ -35,4 +35,10 @@ Kembalikan satu objek JSON dengan kunci berikut.
 }
 ```
 
-Klasifikasi true jika hasil utamanya pembuatan atau perubahan website, aplikasi, API, atau integrasi sistem, termasuk redesign dan perbaikan bug aplikasi. Analisis data, diagram, dan laporan tanpa pembuatan aplikasi bernilai false. Gunakan daftar kosong untuk bukti yang tidak relevan. Isi kedua estimated_days dengan bilangan bulat yang sama dalam batas yang diberi backend. Harga selalu 0. Periksa tipe dan kelengkapan kunci sebelum mengembalikan JSON. Simpan pengiriman bid sebagai tanggung jawab backend.
+Klasifikasikan sebagai pengembangan sistem (`true`) jika pekerjaan membuat atau mengubah website, software, aplikasi mobile, backend/API, atau integrasi sistem. Cakup pembuatan dari nol, kelanjutan proyek yang sudah ada, redesign, penambahan fitur, pengisian atau perubahan konten langsung di website/CMS, dan perbaikan bug. Semua tech stack diterima.
+
+Gabungkan judul, bidang, jenis layanan, deskripsi, dan referensi. Satu label atau nama teknologi saja belum cukup. Jika gabungan petunjuk mengarah ke pekerjaan web/software, pilih `true` sekalipun detail pekerjaan belum lengkap. Misalnya, judul “Wordpress Simple”, bidang Web Development, dan situs WordPress sebagai referensi cukup untuk memilih `true`. Pilih `false` jika gabungan petunjuk tidak menunjukkan pekerjaan web/software, seperti analisis data mandiri, penulisan dokumen terpisah, ERD, atau laporan tanpa pengembangan aplikasi.
+
+Isi `bid.worker_analysis.client_clarifications` dengan pertanyaan konkret yang perlu dijawab klien. Contohnya apakah situs dibuat dari awal atau diubah, halaman mana yang diperlukan, dan siapa yang menyiapkan akses atau materi. Isi `bid.worker_analysis.additional_notes` dengan asumsi kerja, batas lingkup, dan ketergantungan. Janjikan hanya lingkup yang didukung informasi proyek.
+
+Gunakan daftar kosong untuk bukti yang tidak relevan. Isi kedua estimated_days dengan bilangan bulat yang sama dalam batas yang diberi backend. Harga selalu 0. Periksa tipe dan kelengkapan kunci sebelum mengembalikan JSON. Simpan pengiriman bid sebagai tanggung jawab backend.
