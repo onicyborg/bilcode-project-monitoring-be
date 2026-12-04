@@ -1,7 +1,9 @@
 # Operasi VPS dari Telegram
 
 Pasang dari host VPS dengan `sudo bash deploy/hermes/ops/setup.sh` setelah container
-`hermes-vikey` aktif. Gateway Telegram memakai quick commands lokal melalui socket Unix.
+`hermes-vikey` aktif. Plugin mendaftarkan perintah Telegram dengan kebijakan
+`busy_policy="dispatch"` agar perintah VPS tetap diproses saat model sibuk.
+Plugin meneruskan perintah yang dikenal ke service host melalui socket Unix.
 Service host menerima daftar operasi tetap. Host mencatat perintah dan hasilnya di
 `journalctl -u hermes-ops`.
 

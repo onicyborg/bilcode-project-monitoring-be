@@ -46,6 +46,10 @@ for i in $(seq 1 10); do test -S /run/hermes-ops/ops.sock && break; sleep 1; don
 test -S /run/hermes-ops/ops.sock
 conf=/opt/hermes-vikey/config.yaml
 if ! test -f "$conf.before-ops"; then cp -p "$conf" "$conf.before-ops"; fi
+plugin=/opt/hermes-vikey/plugins/vps-ops
+install -d -m 0755 /opt/hermes-vikey/plugins "$plugin"
+install -m 0644 vps_plugin.py "$plugin/__init__.py"
+install -m 0644 plugin.yaml "$plugin/plugin.yaml"
 python3 configure.py "$conf"
 if ! docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' hermes-vikey | grep -qx /run/hermes-ops; then
   image=$(docker inspect -f '{{.Config.Image}}' hermes-vikey)
