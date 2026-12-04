@@ -1,0 +1,4 @@
+name: whatsapp-gowa
+version: 1.0.0
+description: Draf WhatsApp dan konfirmasi pengiriman dari Telegram
+kind: standalone
