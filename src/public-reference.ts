@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { request } from "node:https";
 
-function isPublicIPv4(address: string) {
+export function isPublicIPv4(address: string) {
   const [a, b, c] = address.split(".").map(Number);
   return (
     a > 0 &&
@@ -10,8 +10,11 @@ function isPublicIPv4(address: string) {
     !(a === 100 && b >= 64 && b <= 127) &&
     !(a === 169 && b === 254) &&
     !(a === 172 && b >= 16 && b <= 31) &&
-    !(a === 192 && (b === 168 || b === 0 || (b === 88 && c === 99))) &&
-    !(a === 198 && [18, 19, 51].includes(b)) &&
+    !(
+      a === 192 &&
+      (b === 168 || (b === 0 && [0, 2].includes(c)) || (b === 88 && c === 99))
+    ) &&
+    !(a === 198 && ([18, 19].includes(b) || (b === 51 && c === 100))) &&
     !(a === 203 && b === 0 && c === 113)
   );
 }

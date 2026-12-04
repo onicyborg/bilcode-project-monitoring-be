@@ -3,6 +3,8 @@ import { mkdtemp, readFile, rm, writeFile, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { isPublicIPv4 } from "../dist/public-reference.js";
+import { projectSummary } from "../dist/notification-summary.js";
 import { Bids } from "../dist/bids.js";
 
 test("Hermes gets one request with source files and returns a validated draft, while incomplete evidence requires review", async (t) => {
@@ -63,6 +65,9 @@ test("Hermes gets one request with source files and returns a validated draft, w
               is_system_development: true,
               reason: "Aplikasi web",
               sources_review: [],
+              notification_summary: [
+                "Aplikasi web inventaris dengan tampilan rak.",
+              ],
               requirements: [
                 {
                   source_id: "file-1",
@@ -102,8 +107,40 @@ test("Hermes gets one request with source files and returns a validated draft, w
   assert.equal(provider.mock.callCount(), 1);
   assert.equal(draft.proposal.proposed_amount, 0);
   assert.equal(draft.analysis.engine, "Hermes");
+  assert.deepEqual(draft.analysis.notification_summary, [
+    "Aplikasi web inventaris dengan tampilan rak.",
+  ]);
   assert.match(draft.reviewNotes[0], /belum menyelesaikan/);
   assert.equal(logs[0].status, "REVIEW");
   assert.doesNotMatch(logs[0].prompt, /test-hermes-api-key/);
   await assert.rejects(access(folder));
+});
+
+test("public references allow WordPress while blocking private and reserved IPv4", () => {
+  for (const address of ["192.0.78.12", "192.0.78.13"])
+    assert.equal(isPublicIPv4(address), true);
+  for (const address of [
+    "127.0.0.1",
+    "169.254.169.254",
+    "192.168.1.1",
+    "192.0.0.7",
+    "192.0.2.1",
+    "198.51.100.1",
+  ])
+    assert.equal(isPublicIPv4(address), false);
+});
+test("WhatsApp uses at most three Hermes points and skips JSON-like output", () => {
+  const message = projectSummary(
+    { id: 704, title: "WordPress", description: "Long raw brief" },
+    [
+      "Buat halaman katalog.",
+      '{"bad":"value"}',
+      "Periksa tampilan mobile.",
+      "Siapkan panduan.",
+      "Poin tambahan.",
+    ],
+  );
+  assert.match(message, /• Buat halaman katalog\./);
+  assert.doesNotMatch(message, /Long raw brief|bad|Poin tambahan/);
+  assert.match(message, /bids\?project=704/);
 });
