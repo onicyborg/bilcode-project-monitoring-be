@@ -46,6 +46,22 @@ with tempfile.TemporaryDirectory() as work:
                 try:text+='\n[OCR halaman '+str(number)+']\n'+run(['tesseract',target+'.jpg','stdout','-l','eng','--psm','3']).decode(errors='replace')
                 except Exception:notes.append('OCR gagal; perlu review halaman scan.')
         if pages>6:notes.append('Teks seluruh halaman diambil; visual halaman setelah halaman 6 belum diperiksa.')
+    elif kind in ('.html', '.txt'):
+        data=open(path,'rb').read().decode('utf-8', errors='replace')
+        if kind=='.html':
+            from html.parser import HTMLParser
+            class VisibleText(HTMLParser):
+                def __init__(self):
+                    super().__init__(); self.hidden=0; self.parts=[]
+                def handle_starttag(self,tag,attrs):
+                    if tag in ('script','style','template','noscript'): self.hidden+=1
+                def handle_endtag(self,tag):
+                    if tag in ('script','style','template','noscript'): self.hidden=max(0,self.hidden-1)
+                def handle_data(self,data):
+                    if not self.hidden and data.strip(): self.parts.append(data.strip())
+            parser=VisibleText(); parser.feed(data); text='\n'.join(parser.parts)
+            if len(text.strip())<80: notes.append('Halaman publik menyediakan sedikit teks; isi dinamis mungkin belum terbaca.')
+        else: text=data
     else:
         data=open(path,'rb').read();images.append(image(data))
         try:text=run(['tesseract',path,'stdout','-l','eng','--psm','3']).decode(errors='replace')

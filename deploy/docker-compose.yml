@@ -12,6 +12,11 @@ services:
       NODE_ENV: production
       API_HOST: 0.0.0.0
       API_PORT: 4100
+      HERMES_BID_BASE_URL: http://bilcode-hermes-bid:8642/v1
+    group_add: ["10000"]
+    volumes:
+      - /opt/bilcode-bid-inputs:/bid-inputs
+      - /opt/bilcode-hermes-auth:/run/hermes-bid-auth:ro
     ports:
       - 127.0.0.1:4100:4100
     networks:

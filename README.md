@@ -128,7 +128,7 @@ Respons tersimpan hanya berisi `message` dan pesan validasi field proposal yang 
 
 Jalankan backend beserta migrasi sebelum memperbarui frontend. Tidak ada environment baru. Pengujian memakai API tiruan dan database lokal terpisah; jangan menjalankan integration test pada Neon.
 
-Tambahkan `VIKEY_API_KEY` pada environment backend. Untuk deployment, tambahkan ke dalam nilai multiline secret **VPS_ENV**, bukan environment frontend. Backend menggunakan `openai/gpt-5.6-luna` melalui `https://api.vikey.ai/v1/chat/completions`. Migrasi `20261121090000_bid_automation` menambahkan cache proyek, pengajuan, status sinkronisasi, dan antrean notifikasi; jalankan `pnpm db:migrate` sebelum menjalankan kode baru. Workflow deployment menerapkannya otomatis.
+Backend mengirim pekerjaan analisis ke worker Hermes dengan model `openai/gpt-5.6-luna` melalui ViKey. Siapkan worker menurut [panduan deployment](deploy/README.md#worker-hermes-untuk-penawaran-bilcode). Untuk pengembangan lokal dengan worker yang bisa dijangkau, atur `HERMES_BID_BASE_URL`, `HERMES_BID_KEY_FILE`, dan `HERMES_BID_JOB_DIR`. Direktori pekerjaan harus terlihat pada path yang sama oleh backend dan Hermes. Migrasi `20261121090000_bid_automation` menambahkan cache proyek, pengajuan, status sinkronisasi, dan antrean notifikasi; jalankan `pnpm db:migrate` sebelum menjalankan kode baru. Workflow deployment menerapkannya otomatis.
 
 - `GET /api/bids?page=1&limit=10` membaca cache dan riwayat lokal, tanpa menghubungi AI atau mengajukan bid.
 - `POST /api/bids/refresh` menyinkronkan proyek dan seluruh halaman `my-bids`, serta mencoba notifikasi tertunda. Sesi Bilcode harus valid.

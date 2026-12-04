@@ -44,3 +44,18 @@ curl -fsS https://bilcode-monitoring.geats.web.id/api/health
 ```
 
 Keduanya harus melaporkan database connected. Login melalui panel, muat ulang halaman untuk memeriksa refresh JWT, dan periksa status monitoring sebelum mengaktifkannya.
+
+## Worker Hermes untuk penawaran Bilcode
+
+Jalankan `bash deploy/hermes/setup.sh` dari host VPS yang sudah menjalankan
+`hermes-vikey`. Skrip membuat container bid terpisah dengan model
+`openai/gpt-5.6-luna` dan skill `generate-bid`. Gateway bid hanya tersedia lewat
+jaringan Docker dan memerlukan bearer key dari `/opt/bilcode-hermes-auth/api-key`.
+Docker Compose backend memasang key dan folder pekerjaan secara otomatis.
+
+Backend menyiapkan folder unik per pekerjaan di `/opt/bilcode-bid-inputs`.
+Container Hermes memasang folder itu read-only. Setelah permintaan selesai,
+backend menghapus folder pekerjaan. Systemd membersihkan sisa pekerjaan yang
+tertahan akibat restart setelah satu hari. Tautan HTTPS publik diambil tanpa
+kredensial dan tanpa menjalankan JavaScript. Sumber yang memerlukan login atau
+belum berhasil dibaca masuk review manual.
