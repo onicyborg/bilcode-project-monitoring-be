@@ -6,6 +6,7 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, extname } from "node:path";
 import { Database } from "./database";
+import { downloadPublicReference } from "./public-reference";
 import { isRecord } from "./upstream";
 
 const exec = promisify(execFile);
@@ -19,6 +20,8 @@ export type AttachmentSource = {
   text: string;
   images: string[];
   notes: string[];
+  original?: { bytes: Buffer; extension: string };
+  link?: boolean;
 };
 export type AttachmentContext = {
   digest: string;
@@ -79,8 +82,28 @@ export class Attachments {
   async collect(
     payload: Record<string, unknown>,
     signal: AbortSignal,
+    hermes = Boolean(process.env.HERMES_BID_BASE_URL),
+    keepOriginal = false,
   ): Promise<AttachmentContext> {
-    const refs = payload.reference_files;
+    let refs = payload.reference_files;
+    if (hermes && (refs == null || Array.isArray(refs))) {
+      const known = Array.isArray(refs)
+        ? refs.map((ref) => (typeof ref === "string" ? { url: ref } : ref))
+        : [];
+      const urls = new Set(known.filter(isRecord).map((ref) => ref.url));
+      const links =
+        String(payload.description || "")
+          .slice(0, 20000)
+          .match(/https?:\/\/[^\s<>"']+/g) || [];
+      for (const link of links) {
+        const url = link.replace(/[),.;\]]+$/, "");
+        if (!urls.has(url)) {
+          known.push({ url });
+          urls.add(url);
+        }
+      }
+      refs = known;
+    }
     if (refs == null || (Array.isArray(refs) && !refs.length))
       return { digest: "", sources: [], notes: [] };
     if (!Array.isArray(refs) || refs.length > 6)
@@ -112,11 +135,82 @@ export class Attachments {
             try {
               if (!isRecord(ref) || typeof ref.url !== "string")
                 throw Error("Invalid reference");
-              const url = attachmentTarget(ref.url);
-              item.url = url.href;
-              const bytes = await readDownload(url, contextSignal);
+              let extension: string;
+              let bytes: Buffer;
+              if (hermes) {
+                const url = new URL(ref.url);
+                if (
+                  url.protocol !== "https:" ||
+                  url.username ||
+                  url.password ||
+                  url.port
+                )
+                  throw Error("Invalid reference URL");
+                item.url = url.href;
+                item.link = true;
+                if (
+                  url.origin === "https://cdn.bilcode.id" &&
+                  url.pathname.startsWith("/project-references/")
+                ) {
+                  extension = extname(url.pathname).toLowerCase();
+                  bytes = await readDownload(url, contextSignal);
+                  item.link = false;
+                } else {
+                  const result = await downloadPublicReference(
+                    url.href,
+                    contextSignal,
+                  );
+                  bytes = result.bytes;
+                  extension =
+                    (
+                      {
+                        "text/html": ".html",
+                        "text/plain": ".txt",
+                        "application/pdf": ".pdf",
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+                          ".docx",
+                        "image/jpeg": ".jpeg",
+                        "image/png": ".png",
+                        "image/webp": ".webp",
+                      } as Record<string, string>
+                    )[result.kind || ""] || extname(url.pathname).toLowerCase();
+                }
+                if (keepOriginal)
+                  item.original = {
+                    bytes,
+                    extension: /^\.[a-z0-9]{1,8}$/.test(extension)
+                      ? extension
+                      : ".bin",
+                  };
+              } else {
+                const url = attachmentTarget(ref.url);
+                item.url = url.href;
+                extension = extname(url.pathname).toLowerCase();
+                bytes = await readDownload(url, contextSignal);
+              }
               item.hash = hash(bytes);
-              const key = hash("extract-v1:" + item.hash);
+              if (
+                ![
+                  ".pdf",
+                  ".docx",
+                  ".jpg",
+                  ".jpeg",
+                  ".png",
+                  ".webp",
+                  ".gif",
+                  ".txt",
+                  ".html",
+                ].includes(extension)
+              ) {
+                item.notes.push(
+                  "Format lampiran belum bisa diekstrak. Review berkas asli.",
+                );
+                return item;
+              }
+              const key = hash(
+                (hermes ? "extract-v2:" + extension + ":" : "extract-v1:") +
+                  item.hash,
+              );
               const cached = await this.db.attachmentCache.findUnique({
                 where: { key },
               });
@@ -125,14 +219,14 @@ export class Attachments {
               else {
                 const dir = await mkdtemp(join(tmpdir(), "bilcode-read-"));
                 try {
-                  const file = join(dir, "input" + extname(url.pathname));
+                  const file = join(dir, "input" + extension);
                   await writeFile(file, bytes);
                   const { stdout } = await exec(
                     "python3",
                     [
                       join(process.cwd(), "scripts/attachments/read.py"),
                       file,
-                      extname(url.pathname).toLowerCase(),
+                      extension,
                     ],
                     {
                       timeout: 45000,

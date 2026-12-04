@@ -1162,10 +1162,8 @@ describe(
       assert.equal(p.draft.isDevelopment, false);
       assert.equal(mock.aiCalls, 1);
       assert.equal(mock.bidPosts.length, 0);
-      assert.ok(
-        mock.messages[0].message.indexOf("Kebutuhan:") <
-          mock.messages[0].message.indexOf("```"),
-      );
+      assert.match(mock.messages[0].message, /Kebutuhan:/);
+      assert.doesNotMatch(mock.messages[0].message, /```/);
       const original = p.draft.proposalPayload;
       await stopApi();
       await startApi();
@@ -1267,7 +1265,7 @@ describe(
         409,
       );
     });
-    test("unsupported attachments block auto submission until explicit review and never fetch private targets", async () => {
+    test("non-development drafts retain manual review for unreadable attachments", async () => {
       mock.projects = [
         {
           ...sampleProject(),
@@ -1276,7 +1274,7 @@ describe(
           ],
         },
       ];
-      mock.isDevelopment = true;
+      mock.isDevelopment = false;
       await importAndValidate();
       await enableAutoBid();
       await runScheduledCycle();
@@ -1310,6 +1308,29 @@ describe(
         revision: saved.data.revision,
       });
       assert.equal(sent.data.state, "CONFIRMED");
+      assert.equal(mock.bidPosts.length, 1);
+    });
+    test("auto-bid submits a valid development draft with unreadable attachment notes only once", async () => {
+      mock.projects = [
+        {
+          ...sampleProject(),
+          reference_files: [
+            { name: "private.pdf", url: "http://127.0.0.1/private.pdf" },
+          ],
+        },
+      ];
+      mock.isDevelopment = true;
+      await importAndValidate();
+      await enableAutoBid();
+      await runScheduledCycle();
+      const data = (await request("/bids")).data;
+      assert.equal(data.projects[0].draft.reviewRequired, true);
+      assert.equal(data.projects[0].draft.reviewApproved, false);
+      assert.equal(data.projects[0].draft.autoAttempted, true);
+      assert.equal(data.applications[0].state, "CONFIRMED");
+      assert.equal(data.applications[0].source, "AUTO");
+      assert.equal(mock.bidPosts.length, 1);
+      await runScheduledCycle();
       assert.equal(mock.bidPosts.length, 1);
     });
     test("attachment changes invalidate the project version and editor authorization is enforced", async () => {
@@ -1360,10 +1381,8 @@ describe(
         m.message.includes("Pengajuan otomatis tercatat"),
       );
       assert.ok(autoMessage);
-      assert.ok(
-        autoMessage.message.indexOf("menunggu keputusan") <
-          autoMessage.message.indexOf("```"),
-      );
+      assert.match(autoMessage.message, /menunggu keputusan/);
+      assert.doesNotMatch(autoMessage.message, /```/);
       assert.equal(mock.messages.length, 2);
       await runScheduledCycle();
       assert.equal(mock.aiCalls, 1);
@@ -1371,10 +1390,7 @@ describe(
       mock.bids[0].status = "selected";
       await runScheduledCycle();
       assert.equal(mock.messages.length, 3);
-      assert.match(
-        mock.messages[2].message.split("```")[0],
-        /menunggu keputusan → diterima/,
-      );
+      assert.match(mock.messages[2].message, /menunggu keputusan → diterima/);
     });
     test("disabling auto-bid and a one-off stopped check prepare drafts without submitting", async () => {
       mock.projects = [sampleProject()];
@@ -2069,8 +2085,8 @@ describe(
       mock.failGowa = false;
       await request("/bids/refresh", "POST");
       assert.equal(mock.messages.length, 1);
-      assert.ok(mock.messages[0].message.includes("accepted"));
-      assert.ok(mock.messages[0].message.includes("applied"));
+      assert.ok(mock.messages[0].message.includes("diterima"));
+      assert.ok(mock.messages[0].message.includes("menunggu keputusan"));
       await request("/bids/refresh", "POST");
       assert.equal(mock.messages.length, 1);
       mock.bids = [];
@@ -2149,7 +2165,7 @@ describe(
         "No bid status notification",
       );
       await request("/monitor/stop", "POST");
-      assert.ok(mock.messages[0].message.includes("rejected"));
+      assert.ok(mock.messages[0].message.includes("ditolak"));
       assert.equal(mock.aiCalls, 0);
       assert.equal(mock.bidPosts.length, 0);
     });
@@ -2223,7 +2239,7 @@ describe(
       mock.failProjects = false;
       assert.equal((await request("/session/validate", "POST")).status, 201);
     });
-    test("reads all pages and sends each new project once as JSON text", async () => {
+    test("reads all pages and sends each new project once as plain text", async () => {
       mock.projects = [
         { id: 101, title: "Dummy A", description: "Teks ``` contoh" },
         { id: 102, title: "Dummy B" },
@@ -2237,12 +2253,9 @@ describe(
       assert.equal(mock.messages.length, 2);
       for (const item of mock.messages) {
         assert.equal(item.phone, "6281347890520");
-        assert.ok(item.message.includes("```"));
+        assert.doesNotMatch(item.message, /```/);
       }
-      const parsed = JSON.parse(
-        mock.messages[0].message.split("```\n")[1].split("\n```")[0],
-      );
-      assert.equal(parsed.description, "Teks ``` contoh");
+      assert.match(mock.messages[0].message, /Kebutuhan: Teks contoh/);
       await request("/monitor/check", "POST");
       assert.equal(mock.messages.length, 2);
     });
@@ -2258,9 +2271,14 @@ describe(
         (await request("/logs/notifications")).data.items[0].status,
         "FAILED",
       );
+      await pool.query(
+        'UPDATE "Notification" SET parts=$1, "nextPart"=1 WHERE status=$2',
+        [JSON.stringify(["Legacy ```{}", "Legacy ```{}"]), "FAILED"],
+      );
       mock.failGowa = false;
       await request("/monitor/check", "POST");
       assert.equal(mock.messages.length, 1);
+      assert.doesNotMatch(mock.messages[0].message, /Legacy|```/);
       assert.equal(
         (await request("/logs/notifications")).data.items[0].status,
         "SENT",
@@ -2326,7 +2344,7 @@ describe(
         () => mock.messages.length === 1,
         "Auth alert was not sent",
       );
-      assert.ok(mock.messages[0].message.includes("authentication_failed"));
+      assert.ok(mock.messages[0].message.includes("Autentikasi Bilcode gagal"));
       await stopApi();
       await startApi();
       await waitFor(
@@ -2343,7 +2361,7 @@ describe(
       await request("/monitor/check", "POST");
       await request("/monitor/check", "POST");
       assert.equal(mock.messages.length, 2);
-      assert.ok(mock.messages[1].message.includes("authentication_recovered"));
+      assert.ok(mock.messages[1].message.includes("Autentikasi Bilcode pulih"));
     });
     test("configuration is validated, private URL targets rejected, and unknown fields refused", async () => {
       const malformed = await fetch(base + "/settings", {
@@ -2398,7 +2416,9 @@ describe(
       );
       assert.equal(mock.messages.length, 1);
       assert.equal(mock.messages[0].phone, "6281347890520");
-      assert.ok(mock.messages[0].message.includes('"dummy": true'));
+      assert.ok(
+        mock.messages[0].message.includes("Pesan percobaan Bilcode Monitoring"),
+      );
     });
     test("audit logs exclude cookie, password, and upstream error bodies", async () => {
       await importAndValidate();

@@ -24,30 +24,7 @@ import { Audit } from "./audit";
 import { ChatTextDto, UploadMetaDto, SettingsDto } from "./dto";
 import { isRecord, Upstream, UpstreamError } from "./upstream";
 import { CheckRun, Configuration, Prisma } from "./generated/prisma/client";
-import { projectSummary } from "./notification-summary";
-
-export function jsonMessages(project: unknown, summarize = true) {
-  const text = JSON.stringify(project, null, 2).replace(/`/g, "\\u0060");
-  const characters = Array.from(text);
-  const pieces: string[] = [];
-  const chunkSize = summarize ? 2800 : 3500;
-  for (let i = 0; i < characters.length; i += chunkSize)
-    pieces.push(characters.slice(i, i + chunkSize).join(""));
-  const id =
-    isRecord(project) && Number.isSafeInteger(project.id)
-      ? Number(project.id)
-      : null;
-  const origin = (process.env.APP_ORIGIN || "http://localhost:3100").split(
-    ",",
-  )[0];
-  const link = id
-    ? `\nLihat proyek & penawaran: ${origin}/bids?project=${id}`
-    : "";
-  return pieces.map(
-    (piece, i) =>
-      `Proyek Bilcode baru${pieces.length > 1 ? ` (${i + 1}/${pieces.length})` : ""}${i === 0 && summarize ? `\n${projectSummary(project)}` : ""}\n\`\`\`\n${piece}\n\`\`\`${i === pieces.length - 1 ? link : ""}`,
-  );
-}
+import { plainParts, projectSummary } from "./notification-summary";
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
@@ -1009,11 +986,7 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
       ? "Autentikasi Bilcode pulih. Pengecekan dapat dilanjutkan."
       : "Autentikasi Bilcode gagal. Hentikan monitoring dan perbarui cookie melalui panel.";
     try {
-      await this.upstream.send(
-        config,
-        `${recovered ? "Autentikasi Bilcode pulih" : "Peringatan autentikasi Bilcode"}\n\`\`\`\n${JSON.stringify({ status, message, time: new Date().toISOString() }, null, 2)}\n\`\`\``,
-        signal,
-      );
+      await this.upstream.send(config, message, signal);
       await this.db.monitorState.update({
         where: { id: "main" },
         data: { authAlerted: !recovered },
@@ -1083,7 +1056,7 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
                 project === null
                   ? Prisma.JsonNull
                   : (project as Prisma.InputJsonValue),
-              parts: jsonMessages(project),
+              parts: [],
             },
           ],
         });
@@ -1108,8 +1081,33 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
           data: { attempts: { increment: 1 } },
         });
         try {
-          const parts = notification.parts as string[];
-          for (let part = notification.nextPart; part < parts.length; part++) {
+          let parts: string[];
+          let start = notification.nextPart;
+          if (plainParts(notification.parts)) parts = notification.parts;
+          else {
+            const payload = notification.payload;
+            const draft =
+              isRecord(payload) && Number.isSafeInteger(payload.id)
+                ? await this.db.bidDraft.findUnique({
+                    where: { projectId: Number(payload.id) },
+                    select: { analysis: true },
+                  })
+                : null;
+            parts = [
+              projectSummary(
+                payload,
+                isRecord(draft?.analysis)
+                  ? draft.analysis.notification_summary
+                  : undefined,
+              ),
+            ];
+            start = 0;
+            await this.db.notification.update({
+              where: { id: notification.id },
+              data: { parts, nextPart: start },
+            });
+          }
+          for (let part = start; part < parts.length; part++) {
             await this.upstream.send(config, parts[part], signal);
             await this.db.notification.update({
               where: { id: notification.id },
@@ -1310,15 +1308,7 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
     try {
       await this.upstream.send(
         config,
-        jsonMessages(
-          {
-            dummy: true,
-            source: "bilcode-project-monitoring",
-            message: "Uji pengiriman dari panel lokal.",
-            time: new Date().toISOString(),
-          },
-          false,
-        )[0],
+        "Pesan percobaan Bilcode Monitoring. Koneksi WhatsApp berhasil.",
       );
       await this.audit.record(
         "TEST_MESSAGE_SENT",

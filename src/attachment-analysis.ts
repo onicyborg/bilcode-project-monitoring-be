@@ -5,7 +5,9 @@ export function attachmentMessages(context: AttachmentContext): unknown[] {
   return [
     {
       type: "text",
-      text: JSON.stringify(context.sources.map(({ images, ...rest }) => rest)),
+      text: JSON.stringify(
+        context.sources.map(({ images, original, ...rest }) => rest),
+      ),
     },
     ...context.sources.flatMap((s) =>
       s.images.flatMap((image) => [
