@@ -266,13 +266,15 @@ describe(
           const proposal = {
             proposed_amount: 999999,
             estimated_days:
-              mock.aiCalls <= (mock.invalidDurationAttempts || 0) ? 0 : 2,
+              mock.aiCalls <= (mock.invalidDurationAttempts || 0)
+                ? 0
+                : (mock.estimatedDays ?? 2),
             proposal:
               "Saya siap membantu mengembangkan lingkup yang dijelaskan dan menguji hasilnya.",
             worker_analysis: {
               features: ["Landing Page — Profil usaha"],
               tech_stack: ["React"],
-              estimated_days: 2,
+              estimated_days: mock.estimatedDays ?? 2,
               technical_notes: "Integrasi mengikuti API yang tersedia.",
               client_clarifications: "Mohon konfirmasi desain dan konten.",
               additional_notes: "Tidak termasuk fitur di luar lingkup.",
@@ -1333,6 +1335,39 @@ describe(
       await runScheduledCycle();
       assert.equal(mock.bidPosts.length, 1);
     });
+    test("a same-day development project produces a draft but can only be submitted manually", async (t) => {
+      const deadline = new Date(Date.now() + 7 * 3600000)
+        .toISOString()
+        .slice(0, 10);
+      if (
+        Date.parse(`${deadline}T00:00:00+07:00`) + 86400000 - Date.now() <
+        60_000
+      ) {
+        t.skip("Less than one minute until the local deadline");
+        return;
+      }
+      mock.projects = [{ ...sampleProject(), deadline }];
+      mock.isDevelopment = true;
+      mock.estimatedDays = 1;
+      await importAndValidate();
+      await enableAutoBid();
+      await runScheduledCycle();
+      const p = (await request("/bids")).data.projects[0];
+      assert.equal(p.bidDeadlineStatus, "MANUAL_ONLY");
+      assert.equal(p.draft.state, "READY");
+      assert.equal(p.draft.isDevelopment, true);
+      assert.equal(p.draft.autoAttempted, false);
+      assert.equal(mock.bidPosts.length, 0);
+      const sent = await request("/bids/projects/611/submit", "POST", {
+        version: p.version,
+        revision: p.draft.revision,
+        confirmed: true,
+      });
+      assert.equal(sent.data.state, "CONFIRMED");
+      assert.equal(sent.data.source, "MANUAL");
+      assert.equal(mock.bidPosts.length, 1);
+      assert.equal(mock.aiCalls, 1);
+    });
     test("attachment changes invalidate the project version and editor authorization is enforced", async () => {
       mock.projects = [sampleProject()];
       await importAndValidate();
@@ -2335,6 +2370,36 @@ describe(
         (await request("/logs/notifications")).data.items[0].status,
         "SENT",
       );
+    });
+    test("a proposal adds task details to the single project message while failed drafts use the brief", async () => {
+      mock.projects = [sampleProject()];
+      await importAndValidate();
+      assert.equal((await request("/monitor/check", "POST")).status, 201);
+      assert.equal(mock.messages.length, 1);
+      assert.match(mock.messages[0].message, /• Landing Page — Profil usaha/);
+      assert.match(
+        mock.messages[0].message,
+        /Perlu dikonfirmasi: Mohon konfirmasi desain dan konten/,
+      );
+      await request("/monitor/check", "POST");
+      assert.equal(mock.messages.length, 1);
+      assert.equal(mock.aiCalls, 1);
+
+      mock.projects = [
+        {
+          ...sampleProject(),
+          id: 612,
+          description: "Perbaiki halaman kontak.",
+        },
+      ];
+      mock.malformedAi = true;
+      assert.equal((await request("/monitor/check", "POST")).status, 201);
+      assert.equal(mock.messages.length, 2);
+      assert.match(
+        mock.messages[1].message,
+        /Kebutuhan: Perbaiki halaman kontak/,
+      );
+      assert.match(mock.messages[1].message, /Analisis belum siap:.*JSON/);
     });
     test("an expired access token refreshes successfully without a false alarm", async () => {
       await importAndValidate();
