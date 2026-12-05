@@ -1140,17 +1140,15 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
               isRecord(payload) && Number.isSafeInteger(payload.id)
                 ? await this.db.bidDraft.findUnique({
                     where: { projectId: Number(payload.id) },
-                    select: { analysis: true },
+                    select: {
+                      state: true,
+                      analysis: true,
+                      proposalPayload: true,
+                      lastError: true,
+                    },
                   })
                 : null;
-            parts = [
-              projectSummary(
-                payload,
-                isRecord(draft?.analysis)
-                  ? draft.analysis.notification_summary
-                  : undefined,
-              ),
-            ];
+            parts = [projectSummary(payload, draft)];
             start = 0;
             await this.db.notification.update({
               where: { id: notification.id },

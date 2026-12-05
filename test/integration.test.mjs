@@ -2371,6 +2371,36 @@ describe(
         "SENT",
       );
     });
+    test("a proposal adds task details to the single project message while failed drafts use the brief", async () => {
+      mock.projects = [sampleProject()];
+      await importAndValidate();
+      assert.equal((await request("/monitor/check", "POST")).status, 201);
+      assert.equal(mock.messages.length, 1);
+      assert.match(mock.messages[0].message, /• Landing Page — Profil usaha/);
+      assert.match(
+        mock.messages[0].message,
+        /Perlu dikonfirmasi: Mohon konfirmasi desain dan konten/,
+      );
+      await request("/monitor/check", "POST");
+      assert.equal(mock.messages.length, 1);
+      assert.equal(mock.aiCalls, 1);
+
+      mock.projects = [
+        {
+          ...sampleProject(),
+          id: 612,
+          description: "Perbaiki halaman kontak.",
+        },
+      ];
+      mock.malformedAi = true;
+      assert.equal((await request("/monitor/check", "POST")).status, 201);
+      assert.equal(mock.messages.length, 2);
+      assert.match(
+        mock.messages[1].message,
+        /Kebutuhan: Perbaiki halaman kontak/,
+      );
+      assert.match(mock.messages[1].message, /Analisis belum siap:.*JSON/);
+    });
     test("an expired access token refreshes successfully without a false alarm", async () => {
       await importAndValidate();
       const refreshCount = mock.refreshCount;

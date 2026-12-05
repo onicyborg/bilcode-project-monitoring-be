@@ -49,6 +49,7 @@ async function verifyHermes(t, invalidResponses) {
     assert.equal(init.headers.Authorization, "Bearer test-hermes-api-key");
     const body = JSON.parse(init.body);
     assert.match(body.messages[0].content, /skill generate-bid/);
+    assert.match(body.messages[0].content, /notification_analysis/);
     if (++requests > 1)
       assert.match(body.messages[0].content, /kurung penutup objek utama/);
     folder = body.messages[0].content.match(
@@ -73,6 +74,13 @@ async function verifyHermes(t, invalidResponses) {
               notification_summary: [
                 "Aplikasi web inventaris dengan tampilan rak.",
               ],
+              notification_analysis: {
+                overview: "Membuat aplikasi inventaris.",
+                tasks: ["Bangun tampilan rak."],
+                deliverables: "Aplikasi web yang dapat diuji.",
+                reference_findings: "Rak ZEBRA wajib tampil.",
+                clarifications: "Konfirmasi format data inventaris.",
+              },
               requirements: [
                 {
                   source_id: "file-1",
@@ -125,6 +133,27 @@ async function verifyHermes(t, invalidResponses) {
   assert.deepEqual(draft.analysis.notification_summary, [
     "Aplikasi web inventaris dengan tampilan rak.",
   ]);
+  assert.equal(
+    draft.analysis.notification_analysis.deliverables,
+    "Aplikasi web yang dapat diuji.",
+  );
+  const text = projectSummary(
+    { id: 42, title: "Inventaris" },
+    {
+      ...draft,
+      state: "READY",
+      proposalPayload: draft.proposal,
+      lastError: null,
+    },
+  );
+  for (const phrase of [
+    "Membuat aplikasi inventaris.",
+    "• Bangun tampilan rak.",
+    "Hasil yang diminta: Aplikasi web yang dapat diuji.",
+    "Temuan lampiran: Rak ZEBRA wajib tampil.",
+    "Perlu dikonfirmasi: Konfirmasi format data inventaris.",
+  ])
+    assert.ok(text.includes(phrase), phrase);
   assert.match(draft.reviewNotes[0], /belum menyelesaikan/);
   assert.deepEqual(
     logs.map((log) => log.status),
@@ -196,13 +225,20 @@ test("public references allow WordPress while blocking private and reserved IPv4
 test("WhatsApp uses at most three Hermes points and skips JSON-like output", () => {
   const message = projectSummary(
     { id: 704, title: "WordPress", description: "Long raw brief" },
-    [
-      "Buat halaman katalog.",
-      '{"bad":"value"}',
-      "Periksa tampilan mobile.",
-      "Siapkan panduan.",
-      "Poin tambahan.",
-    ],
+    {
+      state: "READY",
+      analysis: {
+        notification_summary: [
+          "Buat halaman katalog.",
+          '{"bad":"value"}',
+          "Periksa tampilan mobile.",
+          "Siapkan panduan.",
+          "Poin tambahan.",
+        ],
+      },
+      proposalPayload: null,
+      lastError: null,
+    },
   );
   assert.match(message, /• Buat halaman katalog\./);
   assert.doesNotMatch(message, /Long raw brief|bad|Poin tambahan/);
