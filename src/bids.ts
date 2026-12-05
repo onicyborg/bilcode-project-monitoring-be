@@ -529,8 +529,10 @@ export class Bids {
       !signal.aborted &&
       generation.attempts <
         (generation.autoBid && generation.development ? 5 : 2);
+    const canRetryJson = () =>
+      hermes ? !signal.aborted && generation.attempts === 1 : canRetry();
     const repairFormat =
-      "Koreksi respons sebelumnya. Berikan hanya satu objek JSON yang dapat diparse. Escape baris baru serta tanda kutip di dalam string. Lengkapi semua field, gunakan boolean asli, dan samakan kedua estimated_days dengan bilangan bulat dalam rentang. Ringkas isi setiap field.";
+      "Koreksi respons sebelumnya. Berikan hanya satu objek JSON lengkap yang dapat diparse. Periksa semua kurung pembuka dan penutup, termasuk kurung penutup objek utama. Escape baris baru serta tanda kutip di dalam string. Lengkapi semua field, gunakan boolean asli, dan samakan kedua estimated_days dengan bilangan bulat dalam rentang. Ringkas isi setiap field.";
     signal.throwIfAborted();
     generation.attempts++;
     let request: RequestInit = {
@@ -694,7 +696,7 @@ export class Bids {
       } catch {
         output = raw;
         const error = new Error("Invalid AI JSON");
-        if (canRetry())
+        if (canRetryJson())
           return correct(
             repairFormat,
             "Body HTTP penyedia tidak dapat diparse sebagai JSON.",
@@ -719,7 +721,9 @@ export class Bids {
         generation.development = analysis.is_system_development;
         proposal = validateProposal(analysis.bid, maxDays);
       } catch (error) {
-        if (!canRetry()) throw error;
+        const malformedJson =
+          error instanceof Error && error.message === "Invalid AI JSON";
+        if (!(malformedJson ? canRetryJson() : canRetry())) throw error;
         return correct(repairFormat, generationReason(error, signal.aborted));
       }
       const notes = context
@@ -739,7 +743,7 @@ export class Bids {
         canRetry()
       ) {
         return correct(
-          "Perbaiki respons: setiap file teks wajib memiliki requirements dengan source_id dan kutipan pendek kontinu persis dari teks sumber. Jangan parafrase quote.",
+          "Perbaiki bukti spesifikasi dengan source_id dan kutipan pendek kontinu persis dari teks sumber. Catat contoh visual sebagai observasi; jangan mengubahnya menjadi kebutuhan wajib.",
           notes.join("\n"),
         );
       }
@@ -949,7 +953,7 @@ export class Bids {
           state: "FAILED",
           lastError:
             draftFailure(error, signal.aborted) +
-            (generation.attempts > 2
+            (generation.attempts > 1
               ? ` Percobaan AI: ${generation.attempts}.`
               : ""),
         },
