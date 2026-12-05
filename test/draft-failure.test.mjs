@@ -2,6 +2,23 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { draftFailure } from "../dist/draft-failure.js";
 import { UpstreamError } from "../dist/upstream.js";
+import { bidDeadlineStatus, maximumDays } from "../dist/bids.js";
+
+test("deadline status changes at 24 hours and at midnight in WIB", () => {
+  const payload = { deadline: "2026-12-05" };
+  const midnight = Date.parse("2026-12-06T00:00:00+07:00");
+  assert.equal(bidDeadlineStatus(payload, midnight - 86400000), "ELIGIBLE");
+  assert.equal(
+    bidDeadlineStatus(payload, midnight - 86400000 + 1),
+    "MANUAL_ONLY",
+  );
+  assert.equal(bidDeadlineStatus(payload, midnight - 1), "MANUAL_ONLY");
+  assert.equal(bidDeadlineStatus(payload, midnight), "EXPIRED");
+  assert.equal(maximumDays(payload, midnight - 1), 1);
+  assert.equal(maximumDays(payload, midnight + 1), 1);
+  assert.equal(bidDeadlineStatus({ deadline: "2026-02-30" }), "UNKNOWN");
+  assert.equal(maximumDays({}), 1);
+});
 test("draft failures distinguish causes without exposing raw errors", () => {
   const cases = [
     [
