@@ -26,6 +26,14 @@ import { isRecord, Upstream, UpstreamError } from "./upstream";
 import { CheckRun, Configuration, Prisma } from "./generated/prisma/client";
 import { plainParts, projectSummary } from "./notification-summary";
 
+const hourMs = 60 * 60 * 1000;
+const checkCompletedMessage = (
+  available: number,
+  newProjects: number,
+  sent: number,
+) =>
+  `Pengecekan selesai: ${available} tersedia, ${newProjects} baru, ${sent} dinotifikasikan.`;
+
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (value && typeof value === "object")
@@ -102,6 +110,8 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
   private accessToken?: string;
   private lease?: Client;
   private leaseHealthy = false;
+  private logPurgeTimer?: NodeJS.Timeout;
+  private logPurge?: Promise<void>;
   private pendingOtp?: { email: string; expiresAt: number; attempts: number };
   private otpRequestedAt = 0;
 
@@ -170,13 +180,52 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
     );
     this.pauseRequested = !state.desiredRunning;
     if (state.desiredRunning) this.schedule(0);
+    this.purgeEmptyChecks();
+    this.logPurgeTimer = setInterval(() => this.purgeEmptyChecks(), hourMs);
+    this.logPurgeTimer.unref();
   }
   async onModuleDestroy() {
     this.pauseRequested = true;
     clearTimeout(this.timer);
+    clearInterval(this.logPurgeTimer);
     this.controller?.abort();
     await this.inFlight?.catch(() => undefined);
+    await this.logPurge;
     await this.lease?.end();
+  }
+  private purgeEmptyChecks() {
+    if (!this.leaseHealthy || this.logPurge) return;
+    const before = new Date(Date.now() - 24 * hourMs);
+    this.logPurge = this.db
+      .$transaction([
+        this.db.checkRun.deleteMany({
+          where: {
+            startedAt: { lt: before },
+            completedAt: { lt: before },
+            status: "SUCCESS",
+            available: 0,
+            newProjects: 0,
+            sent: 0,
+            error: null,
+          },
+        }),
+        this.db.eventLog.deleteMany({
+          where: {
+            createdAt: { lt: before },
+            category: "ACTIVITY",
+            action: "CHECK_COMPLETED",
+            level: "SUCCESS",
+            message: checkCompletedMessage(0, 0, 0),
+          },
+        }),
+      ])
+      .then(() => undefined)
+      .catch(() => {
+        console.error("Failed to purge expired empty Bilcode check logs.");
+      })
+      .finally(() => {
+        this.logPurge = undefined;
+      });
   }
   isLeaseHealthy() {
     return this.leaseHealthy;
@@ -186,6 +235,7 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
     this.leaseHealthy = false;
     this.pauseRequested = true;
     clearTimeout(this.timer);
+    clearInterval(this.logPurgeTimer);
     this.timer = undefined;
     this.controller?.abort();
     const code =
@@ -1173,7 +1223,7 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
       });
       await this.audit.record(
         "CHECK_COMPLETED",
-        `Pengecekan selesai: ${projects.length} tersedia, ${newProjects} baru, ${sent} dinotifikasikan.`,
+        checkCompletedMessage(projects.length, newProjects, sent),
         "SUCCESS",
       );
     } catch (error) {
