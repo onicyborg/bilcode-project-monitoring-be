@@ -27,12 +27,6 @@ import { CheckRun, Configuration, Prisma } from "./generated/prisma/client";
 import { plainParts, projectSummary } from "./notification-summary";
 
 const hourMs = 60 * 60 * 1000;
-const checkCompletedMessage = (
-  available: number,
-  newProjects: number,
-  sent: number,
-) =>
-  `Pengecekan selesai: ${available} tersedia, ${newProjects} baru, ${sent} dinotifikasikan.`;
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
@@ -180,8 +174,11 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
     );
     this.pauseRequested = !state.desiredRunning;
     if (state.desiredRunning) this.schedule(0);
-    this.purgeEmptyChecks();
-    this.logPurgeTimer = setInterval(() => this.purgeEmptyChecks(), hourMs);
+    this.purgeChecksWithoutNewProjects();
+    this.logPurgeTimer = setInterval(
+      () => this.purgeChecksWithoutNewProjects(),
+      hourMs,
+    );
     this.logPurgeTimer.unref();
   }
   async onModuleDestroy() {
@@ -193,7 +190,7 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
     await this.logPurge;
     await this.lease?.end();
   }
-  private purgeEmptyChecks() {
+  private purgeChecksWithoutNewProjects() {
     if (!this.leaseHealthy || this.logPurge) return;
     const before = new Date(Date.now() - 24 * hourMs);
     this.logPurge = this.db
@@ -203,9 +200,7 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
             startedAt: { lt: before },
             completedAt: { lt: before },
             status: "SUCCESS",
-            available: 0,
             newProjects: 0,
-            sent: 0,
             error: null,
           },
         }),
@@ -215,13 +210,18 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
             category: "ACTIVITY",
             action: "CHECK_COMPLETED",
             level: "SUCCESS",
-            message: checkCompletedMessage(0, 0, 0),
+            message: {
+              startsWith: "Pengecekan selesai: ",
+              contains: ", 0 baru, ",
+            },
           },
         }),
       ])
       .then(() => undefined)
       .catch(() => {
-        console.error("Failed to purge expired empty Bilcode check logs.");
+        console.error(
+          "Failed to purge expired Bilcode checks without new projects.",
+        );
       })
       .finally(() => {
         this.logPurge = undefined;
@@ -1223,7 +1223,7 @@ export class Monitor implements OnModuleInit, OnModuleDestroy {
       });
       await this.audit.record(
         "CHECK_COMPLETED",
-        checkCompletedMessage(projects.length, newProjects, sent),
+        `Pengecekan selesai: ${projects.length} tersedia, ${newProjects} baru, ${sent} dinotifikasikan.`,
         "SUCCESS",
       );
     } catch (error) {

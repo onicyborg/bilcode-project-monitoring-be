@@ -53,12 +53,14 @@ Frontend memanggil API lewat proxy Next.js sehingga cookie panel tetap berada pa
 - Pagination proyek, deduplikasi, antrean/progres pengiriman, dan notifikasi JSON melalui GOWA.
 - Peringatan autentikasi sekali per gangguan dan notifikasi pemulihan.
 - Log pengecekan, aktivitas, notifikasi, dan request tanpa secret atau body request.
-
-Backend membersihkan riwayat pengecekan Bilcode yang sukses dan kosong beserta
-entri aktivitasnya setelah 24 jam. Pembersihan berjalan saat backend mulai dan
-setiap jam, termasuk ketika polling dihentikan. Pengecekan dengan hasil proyek,
-pengiriman notifikasi, kegagalan, atau pembatalan mengikuti retensi yang sudah ada.
 - Access JWT 15 menit dengan refresh JWT 30 hari yang dirotasi, cookie refresh HttpOnly/SameSite Strict, validasi DTO, origin guard, serta pembatasan request.
+
+Backend membersihkan riwayat pengecekan Bilcode yang sukses dengan 0 proyek
+baru beserta entri aktivitas pengecekannya setelah 24 jam. Proyek lama yang
+masih muncul di hasil pengecekan tidak memperpanjang retensi log. Pembersihan
+berjalan saat backend mulai dan setiap jam, termasuk ketika polling dihentikan.
+Log proyek baru, pengecekan gagal atau dibatalkan, dan riwayat pengiriman
+notifikasi mengikuti retensi yang sudah ada.
 
 Instalasi baru dimulai dalam keadaan berhenti. Restart mempertahankan status monitoring yang tersimpan. Keluar dari panel tidak menghentikan worker. Mengubah atau menghapus sesi maupun konfigurasi memerlukan monitoring berhenti.
 

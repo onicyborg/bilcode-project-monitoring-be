@@ -2195,18 +2195,19 @@ describe(
       await new Promise((resolve) => setTimeout(resolve, 100));
       assert.equal(mock.calls, 0);
     });
-    test("startup purges only completed empty Bilcode checks older than 24 hours", async () => {
+    test("startup purges only successful Bilcode checks with zero new projects older than 24 hours", async () => {
       await pool.query(`
-        INSERT INTO "CheckRun" (id, "startedAt", "completedAt", status, available, sent)
-        SELECT id, (now() AT TIME ZONE 'UTC') - age - interval '1 minute', (now() AT TIME ZONE 'UTC') - age, status, available, sent
+        INSERT INTO "CheckRun" (id, "startedAt", "completedAt", status, available, "newProjects", sent)
+        SELECT id, (now() AT TIME ZONE 'UTC') - age - interval '1 minute', (now() AT TIME ZONE 'UTC') - age, status, available, new_projects, sent
         FROM (VALUES
-          ('purge-empty', interval '25 hours', 'SUCCESS', 0, 0),
-          ('purge-recent', interval '23 hours', 'SUCCESS', 0, 0),
-          ('purge-project', interval '25 hours', 'SUCCESS', 3, 0),
-          ('purge-sent', interval '25 hours', 'SUCCESS', 0, 1),
-          ('purge-error', interval '25 hours', 'ERROR', 0, 0),
-          ('purge-cancelled', interval '25 hours', 'CANCELLED', 0, 0)
-        ) AS fixture(id, age, status, available, sent)
+          ('purge-empty', interval '25 hours', 'SUCCESS', 0, 0, 0),
+          ('purge-recent', interval '23 hours', 'SUCCESS', 0, 0, 0),
+          ('purge-project', interval '25 hours', 'SUCCESS', 3, 0, 0),
+          ('purge-new-projects', interval '25 hours', 'SUCCESS', 12, 10, 0),
+          ('purge-sent', interval '25 hours', 'SUCCESS', 0, 0, 1),
+          ('purge-error', interval '25 hours', 'ERROR', 0, 0, 0),
+          ('purge-cancelled', interval '25 hours', 'CANCELLED', 0, 0, 0)
+        ) AS fixture(id, age, status, available, new_projects, sent)
       `);
       const emptyMessage =
         "Pengecekan selesai: 0 tersedia, 0 baru, 0 dinotifikasikan.";
@@ -2216,6 +2217,8 @@ describe(
            ('purge-empty', 'ACTIVITY', 'SUCCESS', 'CHECK_COMPLETED', $1, (now() AT TIME ZONE 'UTC') - interval '25 hours'),
            ('purge-recent', 'ACTIVITY', 'SUCCESS', 'CHECK_COMPLETED', $1, (now() AT TIME ZONE 'UTC') - interval '23 hours'),
            ('purge-project', 'ACTIVITY', 'SUCCESS', 'CHECK_COMPLETED', 'Pengecekan selesai: 3 tersedia, 0 baru, 0 dinotifikasikan.', (now() AT TIME ZONE 'UTC') - interval '25 hours'),
+           ('purge-new-projects', 'ACTIVITY', 'SUCCESS', 'CHECK_COMPLETED', 'Pengecekan selesai: 12 tersedia, 10 baru, 0 dinotifikasikan.', (now() AT TIME ZONE 'UTC') - interval '25 hours'),
+           ('purge-sent', 'ACTIVITY', 'SUCCESS', 'CHECK_COMPLETED', 'Pengecekan selesai: 0 tersedia, 0 baru, 1 dinotifikasikan.', (now() AT TIME ZONE 'UTC') - interval '25 hours'),
            ('purge-error', 'ACTIVITY', 'ERROR', 'CHECK_FAILED', 'Gagal', (now() AT TIME ZONE 'UTC') - interval '25 hours')`,
         [emptyMessage],
       );
@@ -2234,13 +2237,12 @@ describe(
       assert.deepEqual(await ids("CheckRun"), [
         "purge-cancelled",
         "purge-error",
-        "purge-project",
+        "purge-new-projects",
         "purge-recent",
-        "purge-sent",
       ]);
       assert.deepEqual(await ids("EventLog"), [
         "purge-error",
-        "purge-project",
+        "purge-new-projects",
         "purge-recent",
       ]);
       assert.equal(mock.calls, 0);
