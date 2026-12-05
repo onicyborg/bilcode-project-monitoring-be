@@ -2195,6 +2195,56 @@ describe(
       await new Promise((resolve) => setTimeout(resolve, 100));
       assert.equal(mock.calls, 0);
     });
+    test("startup purges only completed empty Bilcode checks older than 24 hours", async () => {
+      await pool.query(`
+        INSERT INTO "CheckRun" (id, "startedAt", "completedAt", status, available, sent)
+        SELECT id, (now() AT TIME ZONE 'UTC') - age - interval '1 minute', (now() AT TIME ZONE 'UTC') - age, status, available, sent
+        FROM (VALUES
+          ('purge-empty', interval '25 hours', 'SUCCESS', 0, 0),
+          ('purge-recent', interval '23 hours', 'SUCCESS', 0, 0),
+          ('purge-project', interval '25 hours', 'SUCCESS', 3, 0),
+          ('purge-sent', interval '25 hours', 'SUCCESS', 0, 1),
+          ('purge-error', interval '25 hours', 'ERROR', 0, 0),
+          ('purge-cancelled', interval '25 hours', 'CANCELLED', 0, 0)
+        ) AS fixture(id, age, status, available, sent)
+      `);
+      const emptyMessage =
+        "Pengecekan selesai: 0 tersedia, 0 baru, 0 dinotifikasikan.";
+      await pool.query(
+        `INSERT INTO "EventLog" (id, category, level, action, message, "createdAt")
+         VALUES
+           ('purge-empty', 'ACTIVITY', 'SUCCESS', 'CHECK_COMPLETED', $1, (now() AT TIME ZONE 'UTC') - interval '25 hours'),
+           ('purge-recent', 'ACTIVITY', 'SUCCESS', 'CHECK_COMPLETED', $1, (now() AT TIME ZONE 'UTC') - interval '23 hours'),
+           ('purge-project', 'ACTIVITY', 'SUCCESS', 'CHECK_COMPLETED', 'Pengecekan selesai: 3 tersedia, 0 baru, 0 dinotifikasikan.', (now() AT TIME ZONE 'UTC') - interval '25 hours'),
+           ('purge-error', 'ACTIVITY', 'ERROR', 'CHECK_FAILED', 'Gagal', (now() AT TIME ZONE 'UTC') - interval '25 hours')`,
+        [emptyMessage],
+      );
+      await stopApi();
+      await startApi();
+      const ids = async (table) =>
+        (
+          await pool.query(
+            `SELECT id FROM "${table}" WHERE id LIKE 'purge-%' ORDER BY id`,
+          )
+        ).rows.map((row) => row.id);
+      await waitFor(
+        async () => !(await ids("CheckRun")).includes("purge-empty"),
+        "empty check was not purged",
+      );
+      assert.deepEqual(await ids("CheckRun"), [
+        "purge-cancelled",
+        "purge-error",
+        "purge-project",
+        "purge-recent",
+        "purge-sent",
+      ]);
+      assert.deepEqual(await ids("EventLog"), [
+        "purge-error",
+        "purge-project",
+        "purge-recent",
+      ]);
+      assert.equal(mock.calls, 0);
+    });
     test("validates cookie domain and stores only encrypted secrets", async () => {
       assert.equal(
         (await request("/session/cookie", "PUT", { cookieJson: "{" })).status,
