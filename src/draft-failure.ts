@@ -27,7 +27,7 @@ export function draftFailure(error: unknown, cancelled = false): string {
     return `[AI_REQUEST_FAILED] Permintaan ke penyedia AI gagal${Number.isInteger(status) ? ` (HTTP ${status})` : ""}. ${retry}`;
   }
   if (message === "Invalid AI JSON")
-    return `[AI_OUTPUT_INVALID] Penyedia AI mengembalikan JSON tidak valid setelah percobaan koreksi. ${retry}`;
+    return `[AI_OUTPUT_INVALID] Penyedia AI mengembalikan JSON yang tidak valid. ${retry}`;
   if (message === "Invalid AI completion")
     return `[AI_OUTPUT_INVALID] Penyedia AI tidak menyelesaikan respons proposal. ${retry}`;
   if (

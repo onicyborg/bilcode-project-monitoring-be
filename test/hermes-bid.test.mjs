@@ -6,8 +6,9 @@ import { test } from "node:test";
 import { isPublicIPv4 } from "../dist/public-reference.js";
 import { projectSummary } from "../dist/notification-summary.js";
 import { Bids } from "../dist/bids.js";
+import { evidenceIssues } from "../dist/attachment-analysis.js";
 
-test("Hermes gets one request with source files and returns a validated draft, while incomplete evidence requires review", async (t) => {
+async function verifyHermes(t, invalidResponses) {
   const root = await mkdtemp(join(tmpdir(), "hermes-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const keyFile = join(root, "key");
@@ -42,11 +43,14 @@ test("Hermes gets one request with source files and returns a validated draft, w
     original: { bytes: Buffer.from("fixture"), extension: ".txt" },
   };
   let folder;
+  let requests = 0;
   const provider = t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(url, "http://hermes.invalid/v1/chat/completions");
     assert.equal(init.headers.Authorization, "Bearer test-hermes-api-key");
     const body = JSON.parse(init.body);
     assert.match(body.messages[0].content, /skill generate-bid/);
+    if (++requests > 1)
+      assert.match(body.messages[0].content, /kurung penutup objek utama/);
     folder = body.messages[0].content.match(
       /Folder pekerjaan ini: (.+?)\. Baca/,
     )[1];
@@ -56,6 +60,7 @@ test("Hermes gets one request with source files and returns a validated draft, w
       "https://example.com\n",
     );
     assert.doesNotMatch(init.body, /"original":/);
+    const omitClosingBrace = requests <= invalidResponses;
     return Response.json({
       choices: [
         {
@@ -90,7 +95,7 @@ test("Hermes gets one request with source files and returns a validated draft, w
                   additional_notes: "Lingkup sesuai brief.",
                 },
               },
-            }),
+            }).slice(0, omitClosingBrace ? -1 : undefined),
           },
         },
       ],
@@ -99,21 +104,80 @@ test("Hermes gets one request with source files and returns a validated draft, w
   const deadline = new Date(Date.now() + 86400000 * 10)
     .toISOString()
     .slice(0, 10);
-  const draft = await bids.generate(
+  const pending = bids.generate(
     { id: 42, deadline, description: "Inventaris" },
     new AbortController().signal,
     { sources: [source], notes: [], digest: "fixture" },
   );
-  assert.equal(provider.mock.callCount(), 1);
+  if (invalidResponses === 2) {
+    await assert.rejects(pending, /Invalid AI JSON/);
+    assert.equal(provider.mock.callCount(), 2);
+    assert.deepEqual(
+      logs.map((log) => log.status),
+      ["RETRY", "FAILED"],
+    );
+    return;
+  }
+  const draft = await pending;
+  assert.equal(provider.mock.callCount(), 1 + invalidResponses);
   assert.equal(draft.proposal.proposed_amount, 0);
   assert.equal(draft.analysis.engine, "Hermes");
   assert.deepEqual(draft.analysis.notification_summary, [
     "Aplikasi web inventaris dengan tampilan rak.",
   ]);
   assert.match(draft.reviewNotes[0], /belum menyelesaikan/);
-  assert.equal(logs[0].status, "REVIEW");
+  assert.deepEqual(
+    logs.map((log) => log.status),
+    invalidResponses ? ["RETRY", "REVIEW"] : ["REVIEW"],
+  );
   assert.doesNotMatch(logs[0].prompt, /test-hermes-api-key/);
   await assert.rejects(access(folder));
+}
+
+for (const [label, invalidResponses] of [
+  ["valid JSON is accepted on the first request", 0],
+  ["JSON with a missing closing brace is retried once", 1],
+  ["malformed JSON fails after the single retry", 2],
+]) {
+  test(`Hermes receives source files and ${label}`, (t) =>
+    verifyHermes(t, invalidResponses));
+}
+
+test("OCR from a visual reference can be covered without inventing textual requirements", () => {
+  const source = {
+    id: "file-1",
+    name: "flyer.jpeg",
+    url: "https://example.com/flyer.jpeg",
+    text: "Example flyer for social media",
+    images: ["fixture"],
+    notes: [],
+  };
+  const analysis = {
+    uncertainties: [],
+    requirements: [],
+    visual_findings: [
+      {
+        source_id: source.id,
+        observation: "Flyer dengan ikon dan judul.",
+        uncertain: false,
+      },
+    ],
+  };
+  const context = { digest: "fixture", sources: [source], notes: [] };
+  assert.deepEqual(evidenceIssues(analysis, context), []);
+  assert.match(
+    evidenceIssues({ ...analysis, visual_findings: [] }, context)[0],
+    /bukti pembacaan visual/,
+  );
+  const spec = {
+    ...source,
+    name: "spec.pdf",
+    url: "https://example.com/spec.pdf",
+  };
+  assert.match(
+    evidenceIssues(analysis, { ...context, sources: [spec] })[0],
+    /bukti pembacaan belum tersedia/,
+  );
 });
 
 test("public references allow WordPress while blocking private and reserved IPv4", () => {
