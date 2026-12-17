@@ -6,6 +6,13 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, extname } from "node:path";
 import { Database } from "./database";
+import {
+  driveFolder,
+  listDriveFolder,
+  maximumDriveFiles,
+  readDriveFile,
+  type DriveFile,
+} from "./google-drive";
 import { downloadPublicReference } from "./public-reference";
 import { isRecord } from "./upstream";
 
@@ -22,6 +29,7 @@ export type AttachmentSource = {
   notes: string[];
   original?: { bytes: Buffer; extension: string };
   link?: boolean;
+  driveIssue?: string;
 };
 export type AttachmentContext = {
   digest: string;
@@ -116,16 +124,64 @@ export class Attachments {
       };
     const sources: AttachmentSource[] = [];
     const contextSignal = AbortSignal.any([signal, AbortSignal.timeout(90000)]);
-    for (let i = 0; i < refs.length; i += 2) {
+    const expanded: { ref: unknown; driveFile?: DriveFile; issue?: string }[] =
+      [];
+    let remaining = maximumDriveFiles;
+    for (const ref of refs) {
+      const url = isRecord(ref) && typeof ref.url === "string" ? ref.url : "";
+      const folder = hermes ? driveFolder(url) : undefined;
+      if (!folder) {
+        expanded.push({ ref });
+        continue;
+      }
+      const folderRef = { url, name: "Folder Google Drive" };
+      try {
+        const result = await listDriveFolder(folder, remaining, contextSignal);
+        remaining -= result.files.length;
+        for (const driveFile of result.files) {
+          const fileUrl = new URL("https://drive.google.com/open");
+          fileUrl.searchParams.set("id", driveFile.id);
+          if (driveFile.resourceKey)
+            fileUrl.searchParams.set("resourcekey", driveFile.resourceKey);
+          expanded.push({
+            ref: { name: driveFile.name, url: fileUrl.href },
+            driveFile,
+          });
+        }
+        const issues = [...result.notes];
+        if (result.limited)
+          issues.push(
+            "Sebagian isi folder Google Drive belum diperiksa karena batas pemrosesan.",
+          );
+        else if (!result.files.length && !issues.length)
+          issues.push(
+            "Folder Google Drive kosong atau isinya belum dapat diakses.",
+          );
+        if (issues.length)
+          expanded.push({
+            ref: folderRef,
+            issue: issues.join(" ").slice(0, 700),
+          });
+      } catch {
+        signal.throwIfAborted();
+        expanded.push({
+          ref: folderRef,
+          issue:
+            "Folder Google Drive tidak dapat diakses. Mohon periksa izin berbagi atau kirim file referensi secara langsung.",
+        });
+      }
+    }
+    for (let i = 0; i < expanded.length; i += 2) {
       const batch = await Promise.all(
-        refs
+        expanded
           .slice(i, i + 2)
-          .map(async (ref, index): Promise<AttachmentSource> => {
+          .map(async (entry, index): Promise<AttachmentSource> => {
+            const { ref, driveFile, issue } = entry;
             const item: AttachmentSource = {
               id: `file-${i + index + 1}`,
               name:
                 isRecord(ref) && typeof ref.name === "string"
-                  ? ref.name.slice(0, 200)
+                  ? ref.name.slice(0, 240)
                   : "Lampiran",
               url: "",
               text: "",
@@ -135,6 +191,13 @@ export class Attachments {
             try {
               if (!isRecord(ref) || typeof ref.url !== "string")
                 throw Error("Invalid reference");
+              if (issue) {
+                item.url = ref.url;
+                item.link = true;
+                item.driveIssue = issue;
+                item.notes.push(issue);
+                return item;
+              }
               let extension: string;
               let bytes: Buffer;
               if (hermes) {
@@ -156,10 +219,9 @@ export class Attachments {
                   bytes = await readDownload(url, contextSignal);
                   item.link = false;
                 } else {
-                  const result = await downloadPublicReference(
-                    url.href,
-                    contextSignal,
-                  );
+                  const result = driveFile
+                    ? await readDriveFile(driveFile, contextSignal)
+                    : await downloadPublicReference(url.href, contextSignal);
                   bytes = result.bytes;
                   extension =
                     (
@@ -172,6 +234,7 @@ export class Attachments {
                         "image/jpeg": ".jpeg",
                         "image/png": ".png",
                         "image/webp": ".webp",
+                        "image/gif": ".gif",
                       } as Record<string, string>
                     )[result.kind || ""] || extname(url.pathname).toLowerCase();
                 }
@@ -202,9 +265,13 @@ export class Attachments {
                   ".html",
                 ].includes(extension)
               ) {
-                item.notes.push(
-                  "Format lampiran belum bisa diekstrak. Review berkas asli.",
-                );
+                const note = driveFile
+                  ? "Format file Google Drive belum bisa diekstrak: " +
+                    item.name +
+                    "."
+                  : "Format lampiran belum bisa diekstrak. Review berkas asli.";
+                if (driveFile) item.driveIssue = note;
+                item.notes.push(note);
                 return item;
               }
               const key = hash(
@@ -247,9 +314,13 @@ export class Attachments {
               Object.assign(item, parsed);
             } catch {
               if (signal.aborted) throw Error("Cancelled");
-              item.notes.push(
-                "Lampiran gagal dibaca lengkap. Periksa file asli sebelum mengirim bid.",
-              );
+              const note = driveFile
+                ? "File Google Drive belum dapat diakses atau dibaca: " +
+                  item.name +
+                  ". Mohon periksa izin atau kirim file langsung."
+                : "Lampiran gagal dibaca lengkap. Periksa file asli sebelum mengirim bid.";
+              if (driveFile) item.driveIssue = note;
+              item.notes.push(note);
             }
             return item;
           }),

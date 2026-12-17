@@ -768,6 +768,24 @@ export class Bids {
         if (!(malformedJson ? canRetryJson() : canRetry())) throw error;
         return correct(repairFormat, generationReason(error, signal.aborted));
       }
+      const driveClarifications = [
+        ...new Set(
+          context?.sources.flatMap((source) =>
+            source.driveIssue ? [source.driveIssue] : [],
+          ) ?? [],
+        ),
+      ]
+        .join("\n")
+        .slice(0, 1600);
+      if (driveClarifications) {
+        const previous = proposal.worker_analysis.client_clarifications;
+        proposal.worker_analysis.client_clarifications = [
+          previous.slice(0, 5999 - driveClarifications.length),
+          driveClarifications,
+        ]
+          .filter(Boolean)
+          .join("\n");
+      }
       const notes = context
         ? [
             ...evidenceIssues(analysis, context),
