@@ -178,3 +178,69 @@ sys.stdout.buffer.write(out)`,
     global.fetch = original;
   }
 });
+
+test("Hermes resolves paginated Drive folders and reports inaccessible references", async (t) => {
+  const originalFetch = global.fetch;
+  const originalKey = process.env.GOOGLE_DRIVE_API_KEY;
+  process.env.GOOGLE_DRIVE_API_KEY = "fixture-key";
+  t.after(() => {
+    global.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env.GOOGLE_DRIVE_API_KEY;
+    else process.env.GOOGLE_DRIVE_API_KEY = originalKey;
+  });
+  const file = (id, name, mimeType = "text/plain") => ({ id, name, mimeType });
+  global.fetch = async (target, options) => {
+    const url = new URL(target);
+    assert.equal(url.origin, "https://www.googleapis.com");
+    assert.equal(options.headers["x-goog-api-key"], "fixture-key");
+    if (url.pathname.endsWith("/brief") || url.pathname.endsWith("/notes"))
+      return new Response("Persyaratan pengerjaan dari file uji.");
+    const q = url.searchParams.get("q");
+    if (q.startsWith("'root'")) {
+      assert.equal(
+        options.headers["X-Goog-Drive-Resource-Keys"],
+        "root/rootKey",
+      );
+      return url.searchParams.has("pageToken")
+        ? Response.json({ files: [file("brief", "Brief.txt")] })
+        : Response.json({
+            files: [
+              file("child", "Detail", "application/vnd.google-apps.folder"),
+            ],
+            nextPageToken: "next",
+          });
+    }
+    if (q.startsWith("'child'"))
+      return Response.json({ files: [file("notes", "Catatan.txt")] });
+    return new Response(null, { status: 403 });
+  };
+  const db = {
+    attachmentCache: {
+      findUnique: async () => null,
+      upsert: async () => {},
+      deleteMany: async () => {},
+    },
+  };
+  const result = await new Attachments(db).collect(
+    {
+      description:
+        "Lihat https://drive.google.com/drive/folders/root?resourcekey=rootKey dan https://drive.google.com/drive/folders/locked.",
+    },
+    new AbortController().signal,
+    true,
+    true,
+  );
+  assert.equal(result.sources.length, 3);
+  assert.match(
+    result.sources.find((source) => source.name === "Detail/Catatan.txt").text,
+    /Persyaratan/,
+  );
+  assert.ok(
+    result.sources.find((source) => source.name === "Brief.txt").original.bytes
+      .length,
+  );
+  assert.match(
+    result.sources.find((source) => source.url.endsWith("/locked")).driveIssue,
+    /tidak dapat diakses/,
+  );
+});
