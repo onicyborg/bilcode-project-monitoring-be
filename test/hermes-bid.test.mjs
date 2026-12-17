@@ -244,3 +244,199 @@ test("WhatsApp uses at most three Hermes points and skips JSON-like output", () 
   assert.doesNotMatch(message, /Long raw brief|bad|Poin tambahan/);
   assert.match(message, /bids\?project=704/);
 });
+
+async function autoScenario(t, reply, context) {
+  const root = await mkdtemp(join(tmpdir(), "auto-hermes-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const keyFile = join(root, "key");
+  await writeFile(keyFile, "fixture-key");
+  for (const [name, value] of Object.entries({
+    HERMES_BID_BASE_URL: "http://hermes.invalid",
+    HERMES_BID_KEY_FILE: keyFile,
+    HERMES_BID_JOB_DIR: root,
+  })) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+  const logs = [];
+  const bids = new Bids(
+    { bidGenerationLog: { create: async ({ data }) => logs.push(data) } },
+    {},
+    {},
+  );
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, "http://hermes.invalid/chat/completions");
+    const value = {
+      is_system_development: true,
+      reason: "Website",
+      requirements: [],
+      uncertainties: [],
+      sources_review: [],
+      bid: {
+        proposed_amount: 0,
+        estimated_days: 1,
+        proposal: "Saya akan membuat halaman katalog produk yang responsif.",
+        worker_analysis: {
+          features: ["Katalog"],
+          tech_stack: ["React"],
+          estimated_days: 1,
+          technical_notes: "Uji tampilan.",
+          client_clarifications: "Mohon kirim ulang lampiran.",
+          additional_notes: "Sesuai brief.",
+        },
+      },
+    };
+    const response = reply(
+      ++calls,
+      value,
+      JSON.parse(init.body).messages[0].content,
+    );
+    return (
+      response ??
+      Response.json({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { content: JSON.stringify(value) },
+          },
+        ],
+      })
+    );
+  });
+  const pending = bids.generate(
+    { id: 21, deadline: "2099-01-01" },
+    new AbortController().signal,
+    context,
+    undefined,
+    { autoBid: true, attempts: 0, development: false },
+  );
+  return { logs, pending };
+}
+
+test("Hermes auto development corrects duration through attempt five", async (t) => {
+  const { logs, pending } = await autoScenario(t, (i, v, prompt) => {
+    if (i < 5) v.bid.estimated_days = 0;
+    if (i > 1) assert.match(prompt, /Estimasi harus/);
+  });
+  assert.equal((await pending).proposal.estimated_days, 1);
+  assert.deepEqual(
+    logs.map((l) => l.status),
+    ["RETRY", "RETRY", "RETRY", "RETRY", "SUCCESS"],
+  );
+});
+test("Hermes never exceeds five attempts or accepts an invalid bid", async (t) => {
+  const { logs, pending } = await autoScenario(t, (_, v) => {
+    v.bid.proposal = "";
+  });
+  await assert.rejects(pending, /Invalid AI text/);
+  assert.equal(logs.length, 5);
+  assert.equal(logs.at(-1).status, "FAILED");
+});
+test("Hermes retries a transient error before classification", async (t) => {
+  const { logs, pending } = await autoScenario(t, (i) =>
+    i === 1 ? Response.json({}, { status: 503 }) : undefined,
+  );
+  await pending;
+  assert.deepEqual(
+    logs.map((l) => l.httpStatus),
+    [503, 200],
+  );
+});
+test("Hermes does not repeat an authorization error", async (t) => {
+  const { logs, pending } = await autoScenario(t, () =>
+    Response.json({}, { status: 401 }),
+  );
+  await assert.rejects(pending);
+  assert.equal(logs.length, 1);
+});
+test("Hermes fixes missing source evidence while keeping access issues internal", async (t) => {
+  const { logs, pending } = await autoScenario(
+    t,
+    (i, v, prompt) => {
+      if (i === 2) {
+        assert.match(prompt, /Periksa ulang setiap ID/);
+        v.sources_review = [
+          {
+            source_id: "file-1",
+            status: "reviewed",
+            summary: "Katalog produk.",
+          },
+        ];
+        v.requirements = [
+          {
+            source_id: "file-1",
+            quote: "Katalog produk",
+            requirement: "Katalog",
+          },
+        ];
+      }
+    },
+    {
+      digest: "x",
+      notes: ["Drive tidak tersedia"],
+      sources: [
+        {
+          id: "file-1",
+          name: "brief",
+          text: "Katalog produk",
+          images: [],
+          notes: [],
+        },
+        {
+          id: "file-2",
+          name: "Drive",
+          text: "",
+          images: [],
+          notes: [],
+          driveIssue: "Mohon kirim ulang file.",
+        },
+      ],
+    },
+  );
+  const draft = await pending;
+  assert.deepEqual(
+    logs.map((l) => l.status),
+    ["RETRY", "REVIEW"],
+  );
+  assert.equal(
+    draft.proposal.worker_analysis.client_clarifications,
+    "Tidak ada pertanyaan tambahan.",
+  );
+  assert.ok(draft.reviewNotes.includes("Drive tidak tersedia"));
+});
+
+test("failed evidence correction preserves the valid proposal without requesting access", async (t) => {
+  const { logs, pending } = await autoScenario(
+    t,
+    (i) => (i === 2 ? Response.json({}, { status: 403 }) : undefined),
+    {
+      digest: "x",
+      notes: [],
+      sources: [
+        {
+          id: "file-1",
+          name: "brief",
+          text: "Katalog produk",
+          images: [],
+          notes: [],
+        },
+      ],
+    },
+  );
+  const result = await pending;
+  assert.match(result.proposal.proposal, /katalog/);
+  assert.equal(
+    result.proposal.worker_analysis.client_clarifications,
+    "Tidak ada pertanyaan tambahan.",
+  );
+  assert.ok(result.reviewNotes.some((x) => x.includes("dipertahankan")));
+  assert.deepEqual(
+    logs.map((l) => l.status),
+    ["RETRY", "FAILED"],
+  );
+});

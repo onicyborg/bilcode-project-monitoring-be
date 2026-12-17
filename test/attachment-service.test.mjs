@@ -244,3 +244,35 @@ test("Hermes resolves paginated Drive folders and reports inaccessible reference
     /tidak dapat diakses/,
   );
 });
+
+test("Hermes keeps six references when the project has more than six", async (t) => {
+  const reader = new Attachments({
+    attachmentCache: { deleteMany: async () => ({ count: 0 }) },
+  });
+  const refs = Array.from({ length: 7 }, (_, i) => ({
+    url: "http://localhost/" + i,
+  }));
+  const result = await reader.collect(
+    { reference_files: refs },
+    new AbortController().signal,
+    true,
+  );
+  assert.equal(result.sources.length, 6);
+  assert.match(result.notes[0], /1 referensi tambahan/);
+});
+test("CDN download retries a temporary outage but never retries denied access", async (t) => {
+  const { readDownload } = await import("../dist/attachments.js");
+  const url = new URL("https://cdn.bilcode.id/project-references/file.pdf");
+  const codes = [503, 200, 403];
+  const mock = t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response("test", { status: codes.shift() }),
+  );
+  assert.equal(
+    (await readDownload(url, new AbortController().signal)).toString(),
+    "test",
+  );
+  await assert.rejects(readDownload(url, new AbortController().signal));
+  assert.equal(mock.mock.callCount(), 3);
+});

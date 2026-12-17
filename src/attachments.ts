@@ -1,3 +1,4 @@
+import { fetchReference } from "./reference-fetch";
 import { Injectable } from "@nestjs/common";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -56,10 +57,7 @@ export function attachmentTarget(value: string) {
   return u;
 }
 export async function readDownload(url: URL, signal: AbortSignal) {
-  const response = await fetch(url, {
-    redirect: "error",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-  });
+  const response = await fetchReference(url, signal, 15000);
   const max = 8 * 1024 * 1024;
   if (
     !response.ok ||
@@ -114,7 +112,7 @@ export class Attachments {
     }
     if (refs == null || (Array.isArray(refs) && !refs.length))
       return { digest: "", sources: [], notes: [] };
-    if (!Array.isArray(refs) || refs.length > 6)
+    if (!Array.isArray(refs) || (!hermes && refs.length > 6))
       return {
         digest: hash(JSON.stringify(refs)),
         sources: [],
@@ -127,7 +125,8 @@ export class Attachments {
     const expanded: { ref: unknown; driveFile?: DriveFile; issue?: string }[] =
       [];
     let remaining = maximumDriveFiles;
-    for (const ref of refs) {
+    const skipped = Math.max(0, refs.length - 6);
+    for (const ref of refs.slice(0, 6)) {
       const url = isRecord(ref) && typeof ref.url === "string" ? ref.url : "";
       const folder = hermes ? driveFolder(url) : undefined;
       if (!folder) {
@@ -351,7 +350,14 @@ export class Attachments {
         JSON.stringify(sources.map((s) => [s.id, s.url, s.hash, s.notes])),
       ),
       sources,
-      notes: sources.flatMap((s) => s.notes.map((n) => `${s.name}: ${n}`)),
+      notes: [
+        ...(skipped
+          ? [
+              `${skipped} referensi tambahan belum diperiksa karena batas enam referensi per proyek.`,
+            ]
+          : []),
+        ...sources.flatMap((s) => s.notes.map((n) => `${s.name}: ${n}`)),
+      ],
     };
   }
 }

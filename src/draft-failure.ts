@@ -8,7 +8,7 @@ export function draftFailure(error: unknown, cancelled = false): string {
   if (cancelled || name === "AbortError" || message === "Cancelled")
     return `[DRAFT_CANCELLED] Pembuatan draft dibatalkan. ${retry}`;
   if (name === "TimeoutError")
-    return `[AI_TIMEOUT] Penyedia AI melewati batas waktu 60 detik. ${retry}`;
+    return `[AI_TIMEOUT] Penyedia AI melewati batas waktu permintaan. ${retry}`;
   if (message === "Waktu pengerjaan tersisa kurang dari satu hari.")
     return "[DEADLINE_TOO_CLOSE] Sisa deadline kurang dari 24 jam; draft tidak dibuat. Periksa deadline proyek. Mengulang tanpa perubahan deadline akan tetap ditolak.";
   if (
