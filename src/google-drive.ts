@@ -1,3 +1,4 @@
+import { fetchReference } from "./reference-fetch";
 import { isRecord } from "./upstream";
 
 const driveApi = "https://www.googleapis.com/drive/v3/files";
@@ -44,11 +45,7 @@ async function driveRequest(
   const headers: Record<string, string> = { "x-goog-api-key": key };
   if (item.resourceKey)
     headers["X-Goog-Drive-Resource-Keys"] = item.id + "/" + item.resourceKey;
-  const response = await fetch(url, {
-    headers,
-    redirect: "error",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
-  });
+  const response = await fetchReference(url, signal, 12000, headers);
   if (!response.ok) {
     await response.body?.cancel();
     throw Error("Google Drive request failed");
